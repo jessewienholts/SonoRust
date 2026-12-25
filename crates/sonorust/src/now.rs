@@ -4,7 +4,10 @@
 
 use airtandem_upnp::sonos::Playing;
 
-use crate::services::{self, Catalog};
+use crate::{
+    lang::{self, t},
+    services::{self, Catalog},
+};
 
 /// Wat er op een groep speakers speelt, klaar om te tonen.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -43,11 +46,11 @@ impl Now {
             ..Self::default()
         };
         if playing.uri.starts_with("x-sonos-htastream:") {
-            now.title = "Geluid van de tv".into();
+            now.title = t!("Geluid van de tv", "TV sound").into();
             return now;
         }
         if playing.uri.starts_with("x-rincon-stream:") {
-            now.title = "Lijningang".into();
+            now.title = t!("Lijningang", "Line-in").into();
             return now;
         }
         if radio {
@@ -108,7 +111,10 @@ fn quality(info: &str) -> String {
     };
     match (field("bd"), field("sr")) {
         (Some(bits), Some(rate)) => {
-            format!("{bits} bit, {} kHz", (f64::from(rate) / 1000.0).to_string().replace('.', ","))
+            format!(
+                "{bits} bit, {} kHz",
+                (f64::from(rate) / 1000.0).to_string().replace('.', if lang::dutch() { "," } else { "." })
+            )
         }
         _ => String::new(),
     }

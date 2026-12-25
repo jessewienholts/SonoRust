@@ -23,6 +23,7 @@ use wx_utils::{menu_label, post_to_ui, window_geometry};
 use wxdragon::{prelude::*, utils::BrowserLaunchFlags};
 
 use crate::{
+    lang::{t, tf},
     live::{self, Live},
     now::{self, Now},
     own::{self, Stream},
@@ -61,14 +62,19 @@ const ID_KEEP_NOW: i32 = 10_028;
 const ID_PIN: i32 = 10_029;
 const ID_OPEN_SOURCE: i32 = 10_030;
 
-const PAUSED: &str = "Gepauzeerd.";
 const TICK_MS: i32 = 2_500;
 /// Zo lang blijft een app in de lijst nadat hij stil werd.
 const KEEP_APP: Duration = Duration::from_secs(30);
 /// Zo lang na een eigen wijziging telt het volume dat de speaker meldt niet.
 const SETTLE: Duration = Duration::from_secs(4);
 
-const KEYS: &str = "Bronnen: Enter opent een map of speelt iets af. Backspace gaat terug. \
+fn paused() -> &'static str {
+    t!("Gepauzeerd.", "Paused.")
+}
+
+fn keys() -> &'static str {
+    t!(
+        "Bronnen: Enter opent een map of speelt iets af. Backspace gaat terug. \
 Control+Enter speelt een hele map af. Control+Shift+Enter zet iets achteraan in de wachtrij. Wat je vaak gebruikt komt bovenaan.\n\n\
 Muziekdiensten vastzetten: Control+K zet een dienst vast bovenaan de bronnen, of haalt hem er weer uit. \
 Dat kan ook in Alle muziekdiensten. Delete haalt een dienst uit de bronnen. Zoeken in al je bronnen gebruikt dezelfde diensten.\n\n\
@@ -86,7 +92,28 @@ Control+S: stream starten of stoppen\nF5: opnieuw zoeken naar speakers en ze wee
 Geluid van deze pc: de lijst toont vanzelf de apps die geluid maken. Tijdens een stream klinkt de app alleen op de speakers. \
 Je schermlezer blijft altijd op de pc.\n\n\
 Afspelen uit een bron vervangt de wachtrij van de speaker. Radio laat de wachtrij staan. \
-Bij radio starten vorige en volgende de zender ervoor of erna uit de lijst waaruit je de zender startte.";
+Bij radio starten vorige en volgende de zender ervoor of erna uit de lijst waaruit je de zender startte.",
+        "Sources: Enter opens a folder or plays something. Backspace goes back. \
+Control+Enter plays a whole folder. Control+Shift+Enter adds something to the end of the queue. What you use often comes first.\n\n\
+Pinning music services: Control+K pins a service at the top of the sources, or takes it out again. \
+This also works in All music services. Delete takes a service out of the sources. Searching all your sources uses the same services.\n\n\
+Sonos favorites: Control+D adds what you have selected to your favorites, Control+Shift+D what is playing now. \
+In the Sonos favorites folder, Delete removes a favorite. Every Sonos app sees the same favorites.\n\n\
+Radio streams: Control+O opens a PLS or M3U file, Control+L an internet address. They go in the My radio streams folder. Delete removes a stream there.\n\n\
+Queue: Control+4 shows what is lined up on the chosen speakers. Enter starts a track, Delete removes it.\n\n\
+Speakers: what is playing is chosen automatically, and if nothing is playing, all speakers are. Space chooses a speaker or releases it. \
+After that your choice stays until you press F5. What you play is heard on all chosen speakers.\n\n\
+Now playing: Control+T reads the title, artist, station and bitrate. Control+5 goes to the list, where you can read them line by line.\n\n\
+Control+1: sources\nControl+F: search all your sources\nControl+2: speakers\nControl+3: sound from this PC\nControl+4: queue\nControl+5: now playing\nControl+T: read what is playing\n\
+Control+Space or Control+P: play or pause\nControl+Right or Control+N: next\nControl+Left or Control+B: previous\nControl+H: shuffle on or off\n\
+Control+Up and Control+Down: volume of the selected speaker\nControl+Shift+Up and Control+Shift+Down: volume of the whole group\nControl+I: settings of the selected speaker\n\
+Control+S: start or stop the stream\nF5: search for speakers again and let them be chosen automatically\nF1: this help\n\n\
+Sound from this PC: the list shows the apps that make sound by itself. During a stream the app is only heard on the speakers. \
+Your screen reader always stays on the PC.\n\n\
+Playing from a source replaces the speaker's queue. Radio leaves the queue as it is. \
+With radio, previous and next start the station before or after it in the list you started it from."
+    )
+}
 
 /// Een regel in de bronnen.
 #[derive(Clone)]
@@ -142,12 +169,12 @@ impl Level {
         if matches!(self.place, Place::Fixed) {
             for (thing, row) in self.things.iter().zip(&mut rows) {
                 if pinned(thing) {
-                    *row += ", vastgezet";
+                    *row += t!(", vastgezet", ", pinned");
                 }
             }
         }
         if self.has_more() {
-            rows.push("Meer laden".into());
+            rows.push(t!("Meer laden", "Load more").into());
         }
         rows
     }
@@ -155,10 +182,10 @@ impl Level {
 
 fn home(catalog: Option<&Catalog>) -> Level {
     let mut things: Vec<Thing> = [
-        ("Sonos-favorieten", FAVOURITES),
-        ("Sonos-afspeellijsten", PLAYLISTS),
-        ("Muziekbibliotheek", LIBRARY),
-        ("Radiozenders", RADIO),
+        (t!("Sonos-favorieten", "Sonos favorites"), FAVOURITES),
+        (t!("Sonos-afspeellijsten", "Sonos playlists"), PLAYLISTS),
+        (t!("Muziekbibliotheek", "Music library"), LIBRARY),
+        (t!("Radiozenders", "Radio stations"), RADIO),
     ]
     .map(|(title, id)| Thing::Sonos(Item { id: id.into(), title: title.into(), is_container: true, ..Item::default() }))
     .into();
@@ -174,7 +201,7 @@ fn home(catalog: Option<&Catalog>) -> Level {
         things.push(Thing::AllServices);
     }
     let total = things.len();
-    Level::new("Bronnen".into(), Place::Fixed, things, total)
+    Level::new(t!("Bronnen", "Sources").into(), Place::Fixed, things, total)
 }
 
 fn pinned(thing: &Thing) -> bool {
@@ -195,27 +222,30 @@ fn thing_row(thing: &Thing, results: bool) -> String {
     match thing {
         Thing::Sonos(item) => {
             let row = item_row(item);
-            if results { format!("{row}, Muziekbibliotheek") } else { row }
+            if results { tf!("{row}, Muziekbibliotheek", "{row}, Music library") } else { row }
         }
         Thing::Queued(item) => item_row(item),
-        Thing::Service(service) if service.needs_login() => format!("{}, inloggen nodig", service.name),
-        Thing::Service(service) => format!("{}, map", service.name),
-        Thing::AllServices => "Alle muziekdiensten, map".into(),
-        Thing::Streams => "Mijn radiostreams, map".into(),
+        Thing::Service(service) if service.needs_login() => {
+            tf!("{}, inloggen nodig", "{}, sign-in needed", service.name)
+        }
+        Thing::Service(service) => tf!("{}, map", "{}, folder", service.name),
+        Thing::AllServices => t!("Alle muziekdiensten, map", "All music services, folder").into(),
+        Thing::Streams => t!("Mijn radiostreams, map", "My radio streams, folder").into(),
         Thing::In(service, entry) => {
-            let mut row = if entry.title.is_empty() { "Zonder titel".to_owned() } else { entry.title.clone() };
+            let mut row =
+                if entry.title.is_empty() { t!("Zonder titel", "Untitled").to_owned() } else { entry.title.clone() };
             if !entry.artist.is_empty() && entry.artist != entry.title {
                 row += &format!(", {}", entry.artist);
             }
             let kind = match entry.kind.as_str() {
-                "track" => "nummer",
+                "track" => t!("nummer", "track"),
                 "album" => "album",
-                "artist" => "artiest",
-                "playlist" => "afspeellijst",
-                "program" | "stream" => "zender",
+                "artist" => t!("artiest", "artist"),
+                "playlist" => t!("afspeellijst", "playlist"),
+                "program" | "stream" => t!("zender", "station"),
                 "show" => "podcast",
-                "episode" => "aflevering",
-                _ if entry.can_open => "map",
+                "episode" => t!("aflevering", "episode"),
+                _ if entry.can_open => t!("map", "folder"),
                 _ => "",
             };
             if !kind.is_empty() && (results || entry.can_open) {
@@ -232,14 +262,14 @@ fn thing_row(thing: &Thing, results: bool) -> String {
 fn item_row(item: &Item) -> String {
     let title = match item.id.as_str() {
         // Sonos geeft de vaste mappen van de bibliotheek Engelse namen.
-        "A:ARTIST" => "Uitvoerende artiesten",
-        "A:ALBUMARTIST" => "Artiesten",
+        "A:ARTIST" => t!("Uitvoerende artiesten", "Performing artists"),
+        "A:ALBUMARTIST" => t!("Artiesten", "Artists"),
         "A:ALBUM" => "Albums",
         "A:GENRE" => "Genres",
-        "A:COMPOSER" => "Componisten",
-        "A:TRACKS" => "Nummers",
-        "A:PLAYLISTS" => "Afspeellijsten",
-        _ if item.title.is_empty() => "Zonder titel",
+        "A:COMPOSER" => t!("Componisten", "Composers"),
+        "A:TRACKS" => t!("Nummers", "Tracks"),
+        "A:PLAYLISTS" => t!("Afspeellijsten", "Playlists"),
+        _ if item.title.is_empty() => t!("Zonder titel", "Untitled"),
         _ => &item.title,
     };
     let mut row = title.to_owned();
@@ -247,11 +277,11 @@ fn item_row(item: &Item) -> String {
         row += &format!(", {}", item.artist);
     }
     if item.can_open() {
-        row += ", map";
+        row += t!(", map", ", folder");
     } else if item.metadata.contains("SA_RINCON") && !item.can_play() {
-        row += ", map van een muziekdienst";
+        row += t!(", map van een muziekdienst", ", folder of a music service");
     } else if !item.can_play() {
-        row += ", alleen te openen in de Sonos-app";
+        row += t!(", alleen te openen in de Sonos-app", ", can only be opened in the Sonos app");
     }
     row
 }
@@ -285,7 +315,11 @@ struct AppEntry {
 
 impl AppEntry {
     fn label(&self) -> &str {
-        if self.name.is_empty() { "Alle geluid van deze pc, behalve je schermlezer" } else { &self.name }
+        if self.name.is_empty() {
+            t!("Alle geluid van deze pc, behalve je schermlezer", "All sound from this PC, except your screen reader")
+        } else {
+            &self.name
+        }
     }
 }
 
@@ -400,21 +434,33 @@ fn job_worker() -> mpsc::Sender<Job> {
             let tell = |message: String| post_to_ui(move || with_window(|w| w.say(&message)));
             for (device, volume) in volumes.into_values() {
                 if let Err(error) = device.set_volume(volume) {
-                    tell(format!("Volume van {} niet gewijzigd: {}.", device.name, explain(&error)));
+                    tell(tf!(
+                        "Volume van {} niet gewijzigd: {}.",
+                        "Volume of {} not changed: {}.",
+                        device.name,
+                        explain(&error)
+                    ));
                 }
             }
             for (device, by, start) in groups.into_values() {
                 match device.change_group_volume(by, start) {
                     Ok(volume) => {
-                        tell(format!("Groepsvolume {volume}"));
+                        tell(tf!("Groepsvolume {volume}", "Group volume {volume}"));
                         post_to_ui(|| with_window(|w| w.poll()));
                     }
-                    Err(error) => tell(format!("Groepsvolume niet gewijzigd: {}.", explain(&error))),
+                    Err(error) => {
+                        tell(tf!("Groepsvolume niet gewijzigd: {}.", "Group volume not changed: {}.", explain(&error)))
+                    }
                 }
             }
             for ((_, setting), (device, value)) in settings {
                 if let Err(error) = device.change_setting(setting, value) {
-                    tell(format!("Instelling van {} niet gewijzigd: {}.", device.name, explain(&error)));
+                    tell(tf!(
+                        "Instelling van {} niet gewijzigd: {}.",
+                        "Setting of {} not changed: {}.",
+                        device.name,
+                        explain(&error)
+                    ));
                 }
             }
         }
@@ -427,44 +473,54 @@ fn menu_bar() -> MenuBar {
         menu.append(id, &menu_label(label, key), "", ItemKind::Normal);
     };
     let play = Menu::builder().build();
-    item(&play, ID_PLAY, "Afspelen of pauzeren", "Ctrl+P");
-    item(&play, ID_NEXT, "Volgende", "Ctrl+N");
-    item(&play, ID_PREVIOUS, "Vorige", "Ctrl+B");
-    item(&play, ID_TELL_NOW, "Voorlezen wat er speelt", "Ctrl+T");
-    play.append(ID_OPEN_SOURCE, "Geselecteerde bron openen", "", ItemKind::Normal);
-    item(&play, ID_PLAY_FOLDER, "Geselecteerde bron afspelen", "Ctrl+Enter");
-    item(&play, ID_OPEN_FILE, "Radiobestand openen...", "Ctrl+O");
-    item(&play, ID_OPEN_ADDRESS, "Adres van radiostream openen...", "Ctrl+L");
-    item(&play, ID_ENQUEUE, "Toevoegen aan wachtrij", "Ctrl+Shift+Enter");
-    item(&play, ID_PIN, "Bron vastzetten of losmaken", "Ctrl+K");
-    item(&play, ID_KEEP, "Selectie toevoegen aan Sonos-favorieten", "Ctrl+D");
-    item(&play, ID_KEEP_NOW, "Wat nu speelt toevoegen aan Sonos-favorieten", "Ctrl+Shift+D");
-    play.append(ID_REMOVE, "Verwijderen", "", ItemKind::Normal);
-    item(&play, ID_SHUFFLE, "Shuffle aan of uit", "Ctrl+H");
-    item(&play, ID_STREAM, "Stream starten of stoppen", "Ctrl+S");
-    play.append(ID_LOG_OUT, "Uitloggen bij geselecteerde dienst", "", ItemKind::Normal);
-    item(&play, ID_EXIT, "Afsluiten", "Alt+F4");
+    item(&play, ID_PLAY, t!("Afspelen of pauzeren", "Play or pause"), "Ctrl+P");
+    item(&play, ID_NEXT, t!("Volgende", "Next"), "Ctrl+N");
+    item(&play, ID_PREVIOUS, t!("Vorige", "Previous"), "Ctrl+B");
+    item(&play, ID_TELL_NOW, t!("Voorlezen wat er speelt", "Read what is playing"), "Ctrl+T");
+    play.append(ID_OPEN_SOURCE, t!("Geselecteerde bron openen", "Open selected source"), "", ItemKind::Normal);
+    item(&play, ID_PLAY_FOLDER, t!("Geselecteerde bron afspelen", "Play selected source"), "Ctrl+Enter");
+    item(&play, ID_OPEN_FILE, t!("Radiobestand openen...", "Open radio file..."), "Ctrl+O");
+    item(&play, ID_OPEN_ADDRESS, t!("Adres van radiostream openen...", "Open radio stream address..."), "Ctrl+L");
+    item(&play, ID_ENQUEUE, t!("Toevoegen aan wachtrij", "Add to queue"), "Ctrl+Shift+Enter");
+    item(&play, ID_PIN, t!("Bron vastzetten of losmaken", "Pin or unpin source"), "Ctrl+K");
+    item(&play, ID_KEEP, t!("Selectie toevoegen aan Sonos-favorieten", "Add selection to Sonos favorites"), "Ctrl+D");
+    item(
+        &play,
+        ID_KEEP_NOW,
+        t!("Wat nu speelt toevoegen aan Sonos-favorieten", "Add what is playing to Sonos favorites"),
+        "Ctrl+Shift+D",
+    );
+    play.append(ID_REMOVE, t!("Verwijderen", "Remove"), "", ItemKind::Normal);
+    item(&play, ID_SHUFFLE, t!("Shuffle aan of uit", "Shuffle on or off"), "Ctrl+H");
+    item(&play, ID_STREAM, t!("Stream starten of stoppen", "Start or stop stream"), "Ctrl+S");
+    play.append(
+        ID_LOG_OUT,
+        t!("Uitloggen bij geselecteerde dienst", "Sign out of selected service"),
+        "",
+        ItemKind::Normal,
+    );
+    item(&play, ID_EXIT, t!("Afsluiten", "Exit"), "Alt+F4");
     let speakers = Menu::builder().build();
-    speakers.append(ID_CHOOSE, "Speaker kiezen of loslaten", "", ItemKind::Normal);
-    item(&speakers, ID_LOUDER, "Harder", "Ctrl+Up");
-    item(&speakers, ID_SOFTER, "Zachter", "Ctrl+Down");
-    item(&speakers, ID_GROUP_LOUDER, "Hele groep harder", "Ctrl+Shift+Up");
-    item(&speakers, ID_GROUP_SOFTER, "Hele groep zachter", "Ctrl+Shift+Down");
-    item(&speakers, ID_SETTINGS, "Instellingen van speaker...", "Ctrl+I");
-    item(&speakers, ID_REFRESH, "Opnieuw zoeken", "F5");
+    speakers.append(ID_CHOOSE, t!("Speaker kiezen of loslaten", "Choose or release speaker"), "", ItemKind::Normal);
+    item(&speakers, ID_LOUDER, t!("Harder", "Louder"), "Ctrl+Up");
+    item(&speakers, ID_SOFTER, t!("Zachter", "Softer"), "Ctrl+Down");
+    item(&speakers, ID_GROUP_LOUDER, t!("Hele groep harder", "Whole group louder"), "Ctrl+Shift+Up");
+    item(&speakers, ID_GROUP_SOFTER, t!("Hele groep zachter", "Whole group softer"), "Ctrl+Shift+Down");
+    item(&speakers, ID_SETTINGS, t!("Instellingen van speaker...", "Speaker settings..."), "Ctrl+I");
+    item(&speakers, ID_REFRESH, t!("Opnieuw zoeken", "Search again"), "F5");
     let go = Menu::builder().build();
-    item(&go, ID_SOURCES, "Bronnen", "Ctrl+1");
+    item(&go, ID_SOURCES, t!("Bronnen", "Sources"), "Ctrl+1");
     item(&go, ID_SPEAKERS, "Speakers", "Ctrl+2");
-    item(&go, ID_APPS, "Geluid van deze pc", "Ctrl+3");
-    item(&go, ID_QUEUE, "Wachtrij", "Ctrl+4");
-    item(&go, ID_NOW, "Speelt nu", "Ctrl+5");
-    item(&go, ID_SEARCH, "Zoeken", "Ctrl+F");
+    item(&go, ID_APPS, t!("Geluid van deze pc", "Sound from this PC"), "Ctrl+3");
+    item(&go, ID_QUEUE, t!("Wachtrij", "Queue"), "Ctrl+4");
+    item(&go, ID_NOW, t!("Speelt nu", "Now playing"), "Ctrl+5");
+    item(&go, ID_SEARCH, t!("Zoeken", "Search"), "Ctrl+F");
     let help = Menu::builder().build();
-    item(&help, ID_KEYS, "Sneltoetsen", "F1");
+    item(&help, ID_KEYS, t!("Sneltoetsen", "Keyboard shortcuts"), "F1");
     MenuBar::builder()
-        .append(play, "&Afspelen")
+        .append(play, t!("&Afspelen", "&Playback"))
         .append(speakers, "&Speakers")
-        .append(go, "&Ga naar")
+        .append(go, t!("&Ga naar", "&Go to"))
         .append(help, "&Help")
         .build()
 }
@@ -484,46 +540,50 @@ impl Window {
             all.add(&label, 0, SizerFlag::Left | SizerFlag::Right | SizerFlag::Top, gap);
         };
 
-        label("&Bronnen");
+        label(t!("&Bronnen", "S&ources"));
         let sources = ListBox::builder(&panel).build();
-        sources.set_name("Bronnen");
+        sources.set_name(t!("Bronnen", "Sources"));
         all.add(&sources, 2, SizerFlag::Expand | SizerFlag::All, gap);
-        label("&Zoeken");
+        label(t!("&Zoeken", "S&earch"));
         let query = TextCtrl::builder(&panel).with_style(TextCtrlStyle::ProcessEnter).build();
-        query.set_name("Zoeken");
+        query.set_name(t!("Zoeken", "Search"));
         all.add(&query, 0, SizerFlag::Expand | SizerFlag::All, gap);
-        label("Zoeken &in");
+        label(t!("Zoeken &in", "Search &in"));
         let scope = Choice::builder(&panel).build();
-        scope.set_name("Zoeken in");
+        scope.set_name(t!("Zoeken in", "Search in"));
         all.add(&scope, 0, SizerFlag::Expand | SizerFlag::All, gap);
-        label("S&peakers");
+        label(t!("S&peakers", "Spea&kers"));
         let list = ListBox::builder(&panel).build();
         list.set_name("Speakers");
         all.add(&list, 1, SizerFlag::Expand | SizerFlag::All, gap);
-        label("&Volume van geselecteerde speaker");
+        label(t!("&Volume van geselecteerde speaker", "&Volume of selected speaker"));
         let volume = Slider::builder(&panel).with_value(0).with_natural_keys(true).build();
-        volume.set_name("Volume van geselecteerde speaker");
+        volume.set_name(t!("Volume van geselecteerde speaker", "Volume of selected speaker"));
         volume.enable(false);
         all.add(&volume, 0, SizerFlag::Expand | SizerFlag::All, gap);
-        let settings = Button::builder(&panel).with_label("I&nstellingen van speaker").build();
+        let settings = Button::builder(&panel).with_label(t!("I&nstellingen van speaker", "Speaker se&ttings")).build();
         settings.on_click(|_| with_window(|w| w.command(ID_SETTINGS)));
         all.add(&settings, 0, SizerFlag::All, gap);
         let buttons = BoxSizer::builder(Orientation::Horizontal).build();
-        for (text, id) in [("Vo&rige", ID_PREVIOUS), ("&Afspelen of pauzeren", ID_PLAY), ("V&olgende", ID_NEXT)] {
+        for (text, id) in [
+            (t!("Vo&rige", "P&revious"), ID_PREVIOUS),
+            (t!("&Afspelen of pauzeren", "Play or p&ause"), ID_PLAY),
+            (t!("V&olgende", "&Next"), ID_NEXT),
+        ] {
             let button = Button::builder(&panel).with_label(text).build();
             button.on_click(move |_| with_window(|w| w.command(id)));
             buttons.add(&button, 0, SizerFlag::Right, gap);
         }
         all.add_sizer(&buttons, 0, SizerFlag::All, gap);
-        label("Speelt n&u");
+        label(t!("Speelt n&u", "No&w playing"));
         let now = ListBox::builder(&panel).build();
-        now.set_name("Speelt nu");
+        now.set_name(t!("Speelt nu", "Now playing"));
         all.add(&now, 1, SizerFlag::Expand | SizerFlag::All, gap);
-        label("&Geluid van deze pc");
+        label(t!("&Geluid van deze pc", "Sound from this P&C"));
         let apps = Choice::builder(&panel).build();
-        apps.set_name("Geluid van deze pc");
+        apps.set_name(t!("Geluid van deze pc", "Sound from this PC"));
         all.add(&apps, 0, SizerFlag::Expand | SizerFlag::All, gap);
-        let stream = Button::builder(&panel).with_label("S&tream starten").build();
+        let stream = Button::builder(&panel).with_label(t!("S&tream starten", "Start strea&m")).build();
         all.add(&stream, 0, SizerFlag::All, gap);
         let live = StaticText::builder(&panel).with_label("").build();
         live_region::set_live_region(&live);
@@ -687,10 +747,14 @@ impl Window {
             ID_SEARCH => self.query.set_focus(),
             ID_PLAY_FOLDER => self.play_selected(),
             ID_KEYS => {
-                MessageDialog::builder(&self.frame, KEYS, "Sneltoetsen van SonoRust")
-                    .with_style(MessageDialogStyle::OK)
-                    .build()
-                    .show_modal();
+                MessageDialog::builder(
+                    &self.frame,
+                    keys(),
+                    t!("Sneltoetsen van SonoRust", "SonoRust keyboard shortcuts"),
+                )
+                .with_style(MessageDialogStyle::OK)
+                .build()
+                .show_modal();
             }
             _ => {}
         }
@@ -706,7 +770,7 @@ impl Window {
     fn begin(&self) -> bool {
         let busy = std::mem::replace(&mut self.state.borrow_mut().busy, true);
         if busy {
-            self.say("Nog even bezig met de vorige opdracht.");
+            self.say(t!("Nog even bezig met de vorige opdracht.", "Still busy with the previous command."));
         }
         !busy
     }
@@ -721,16 +785,24 @@ impl Window {
         if !self.begin() {
             return;
         }
-        self.say("Speakers zoeken.");
+        self.say(t!("Speakers zoeken.", "Searching for speakers."));
         background(speakers::find, |w, found| {
             w.done();
             w.show_speakers(found, true);
             let state = w.state.borrow();
             let chosen = state.chosen.len();
             let message = if state.speakers.is_empty() {
-                "Geen Sonos-speakers gevonden. Druk op F5 om opnieuw te zoeken.".to_owned()
+                t!(
+                    "Geen Sonos-speakers gevonden. Druk op F5 om opnieuw te zoeken.",
+                    "No Sonos speakers found. Press F5 to search again."
+                )
+                .to_owned()
             } else {
-                format!("{} gevonden, {chosen} gekozen.", count(state.speakers.len(), "speaker", "speakers"))
+                tf!(
+                    "{} gevonden, {chosen} gekozen.",
+                    "{} found, {chosen} chosen.",
+                    count(state.speakers.len(), "speaker", "speakers")
+                )
             };
             drop(state);
             w.say(&message);
@@ -762,8 +834,8 @@ impl Window {
                     if let Some(live) = ended {
                         thread::spawn(move || live.stop());
                     }
-                    w.stream.set_label("S&tream starten");
-                    w.say("De stream is gestopt.");
+                    w.stream.set_label(t!("S&tream starten", "Start strea&m"));
+                    w.say(t!("De stream is gestopt.", "The stream has stopped."));
                 }
             },
         );
@@ -829,7 +901,7 @@ impl Window {
             .filter_map(|lead| {
                 let members = state.speakers.iter().filter(|s| s.coordinator == lead.id());
                 let names: Vec<&str> = members.map(|s| s.device.name.as_str()).collect();
-                Some((names.join(" en "), lead.now.clone()?))
+                Some((names.join(t!(" en ", " and ")), lead.now.clone()?))
             })
             .collect()
     }
@@ -875,24 +947,25 @@ impl Window {
         let mut rows = Vec::new();
         for (names, now) in playing {
             if several {
-                rows.push(format!("Op {names}"));
+                rows.push(tf!("Op {names}", "On {names}"));
             }
-            let or_unknown = |text: &str| if text.is_empty() { "niet bekend".to_owned() } else { text.to_owned() };
-            rows.push(format!("Titel: {}", or_unknown(&now.title)));
-            rows.push(format!("Artiest: {}", or_unknown(&now.artist)));
+            let or_unknown =
+                |text: &str| if text.is_empty() { t!("niet bekend", "unknown").to_owned() } else { text.to_owned() };
+            rows.push(tf!("Titel: {}", "Title: {}", or_unknown(&now.title)));
+            rows.push(tf!("Artiest: {}", "Artist: {}", or_unknown(&now.artist)));
             if !now.station.is_empty() {
-                rows.push(format!("Zender: {}", now.station));
+                rows.push(tf!("Zender: {}", "Station: {}", now.station));
             }
             rows.push(match state.rates.get(&now.source) {
                 Some(Some(rate)) => format!("Bitrate: {}", or_unknown(rate)),
-                _ => "Bitrate: wordt opgehaald".into(),
+                _ => t!("Bitrate: wordt opgehaald", "Bitrate: checking").into(),
             });
             if !now.quality.is_empty() {
-                rows.push(format!("Kwaliteit: {}", now.quality));
+                rows.push(tf!("Kwaliteit: {}", "Quality: {}", now.quality));
             }
         }
         if rows.is_empty() {
-            rows.push("Er speelt niets op de gekozen speakers".into());
+            rows.push(t!("Er speelt niets op de gekozen speakers", "Nothing is playing on the chosen speakers").into());
         }
         rows
     }
@@ -921,7 +994,7 @@ impl Window {
 
     fn tell_now(&self) {
         let rows = self.now_rows();
-        let known: Vec<String> = rows.into_iter().filter(|r| !r.ends_with(": niet bekend")).collect();
+        let known: Vec<String> = rows.into_iter().filter(|r| !r.ends_with(t!(": niet bekend", ": unknown"))).collect();
         self.say(&format!("{}.", known.join(". ")));
     }
 
@@ -938,19 +1011,28 @@ impl Window {
                     .filter(|o| o.coordinator == s.coordinator && o.id() != s.id())
                     .map(|o| o.device.name.as_str())
                     .collect();
-                let mut row = format!("{}, {}", s.device.name, if chosen { "gekozen" } else { "niet gekozen" });
+                let mut row = format!(
+                    "{}, {}",
+                    s.device.name,
+                    if chosen { t!("gekozen", "chosen") } else { t!("niet gekozen", "not chosen") }
+                );
                 if let Some(volume) = s.volume {
                     row += &format!(", volume {volume}");
                 }
                 if s.playing {
-                    row += ", speelt";
+                    row += t!(", speelt", ", playing");
                 }
                 if let Some(battery) = s.battery {
-                    let charging = if battery.charging { "aan het laden" } else { "niet aan het laden" };
-                    row += &format!(", batterij {} procent, {charging}", battery.percent);
+                    let charging = if battery.charging {
+                        t!("aan het laden", "charging")
+                    } else {
+                        t!("niet aan het laden", "not charging")
+                    };
+                    row +=
+                        &tf!(", batterij {} procent, {charging}", ", battery {} percent, {charging}", battery.percent);
                 }
                 if !mates.is_empty() {
-                    row += &format!(", samen met {}", mates.join(" en "));
+                    row += &tf!(", samen met {}", ", together with {}", mates.join(t!(" en ", " and ")));
                 }
                 row
             })
@@ -985,10 +1067,10 @@ impl Window {
             let (id, name) = (state.speakers[index].id().to_owned(), state.speakers[index].device.name.clone());
             if let Some(at) = state.chosen.iter().position(|c| *c == id) {
                 state.chosen.remove(at);
-                format!("{name} niet gekozen")
+                tf!("{name} niet gekozen", "{name} not chosen")
             } else {
                 state.chosen.push(id);
-                format!("{name} gekozen")
+                tf!("{name} gekozen", "{name} chosen")
             }
         };
         self.refresh_row(index);
@@ -1024,7 +1106,7 @@ impl Window {
 
     fn nudge(&self, by: i16) {
         let Some(index) = self.selected_speaker() else {
-            self.say("Selecteer eerst een speaker.");
+            self.say(t!("Selecteer eerst een speaker.", "Select a speaker first."));
             return;
         };
         let (name, volume) = {
@@ -1042,7 +1124,7 @@ impl Window {
 
     fn nudge_group(&self, by: i32) {
         let Some(index) = self.selected_speaker() else {
-            self.say("Selecteer eerst een speaker.");
+            self.say(t!("Selecteer eerst een speaker.", "Select a speaker first."));
             return;
         };
         let mut state = self.state.borrow_mut();
@@ -1059,7 +1141,7 @@ impl Window {
 
     fn settings(&self) {
         let Some(index) = self.selected_speaker() else {
-            self.say("Selecteer eerst een speaker.");
+            self.say(t!("Selecteer eerst een speaker.", "Select a speaker first."));
             return;
         };
         if !self.begin() {
@@ -1075,7 +1157,11 @@ impl Window {
             |w, (device, found)| {
                 w.done();
                 if found.is_empty() {
-                    w.say(&format!("De instellingen van {} zijn niet te lezen.", device.name));
+                    w.say(&tf!(
+                        "De instellingen van {} zijn niet te lezen.",
+                        "The settings of {} can't be read.",
+                        device.name
+                    ));
                 } else {
                     w.settings_dialog(&device, &found);
                 }
@@ -1085,7 +1171,7 @@ impl Window {
 
     /// Elke wijziging gaat meteen naar de speaker, zodat je het verschil hoort.
     fn settings_dialog(&self, device: &Renderer, found: &[(Setting, i32)]) {
-        let dialog = Dialog::builder(&self.frame, &format!("Instellingen van {}", device.name)).build();
+        let dialog = Dialog::builder(&self.frame, &tf!("Instellingen van {}", "Settings of {}", device.name)).build();
         let gap = dialog.from_dip_int(6);
         let all = BoxSizer::builder(Orientation::Vertical).build();
         let jobs = self.state.borrow().jobs.clone();
@@ -1094,13 +1180,13 @@ impl Window {
         let mut checks: Vec<CheckBox> = Vec::new();
         for &(setting, value) in found {
             let label = match setting {
-                Setting::Bass => "Bas, van -10 tot 10",
-                Setting::Treble => "Hoge tonen, van -10 tot 10",
+                Setting::Bass => t!("Bas, van -10 tot 10", "Bass, from -10 to 10"),
+                Setting::Treble => t!("Hoge tonen, van -10 tot 10", "Treble, from -10 to 10"),
                 Setting::Loudness => "Loudness",
-                Setting::NightMode => "Nachtgeluid",
-                Setting::SpeechEnhancement => "Spraakverbetering",
-                Setting::StatusLight => "Statuslampje",
-                Setting::ButtonLock => "Knoppen op de speaker blokkeren",
+                Setting::NightMode => t!("Nachtgeluid", "Night sound"),
+                Setting::SpeechEnhancement => t!("Spraakverbetering", "Speech enhancement"),
+                Setting::StatusLight => t!("Statuslampje", "Status light"),
+                Setting::ButtonLock => t!("Knoppen op de speaker blokkeren", "Lock the buttons on the speaker"),
             };
             let (jobs, device) = (jobs.clone(), device.clone());
             if matches!(setting, Setting::Bass | Setting::Treble) {
@@ -1132,7 +1218,7 @@ impl Window {
                 checks.push(check);
             }
         }
-        let reset = Button::builder(&dialog).with_label("&EQ herstellen").build();
+        let reset = Button::builder(&dialog).with_label(t!("&EQ herstellen", "&Reset EQ")).build();
         let target = device.clone();
         let reset_sliders = sliders.clone();
         reset.on_click(move |_| {
@@ -1146,9 +1232,9 @@ impl Window {
                 check.set_value(true);
                 let _ = jobs.send(Job::Setting(target.clone(), Setting::Loudness, 1));
             }
-            with_window(|w| w.say("EQ hersteld."));
+            with_window(|w| w.say(t!("EQ hersteld.", "EQ reset.")));
         });
-        let close = Button::builder(&dialog).with_id(ID_CANCEL).with_label("Sluiten").build();
+        let close = Button::builder(&dialog).with_id(ID_CANCEL).with_label(t!("Sluiten", "Close")).build();
         dialog.set_escape_id(ID_CANCEL);
         let buttons = BoxSizer::builder(Orientation::Horizontal).build();
         buttons.add(&reset, 0, SizerFlag::Right, gap);
@@ -1171,7 +1257,10 @@ impl Window {
         let found = (!state.chosen.is_empty()).then(|| (state.speakers.clone(), state.chosen.clone()));
         drop(state);
         if found.is_none() {
-            self.say("Kies eerst een speaker in de lijst Speakers, met de spatiebalk.");
+            self.say(t!(
+                "Kies eerst een speaker in de lijst Speakers, met de spatiebalk.",
+                "Choose a speaker in the Speakers list first, with the space bar."
+            ));
         }
         found
     }
@@ -1199,8 +1288,11 @@ impl Window {
                         leads.iter().filter(|l| l.current_uri().is_ok_and(|uri| uri == stations.uri)).collect();
                     if let Some(first) = on_radio.first() {
                         let Some(index) = stations.beside(action == ID_NEXT) else {
-                            let end = if action == ID_NEXT { "laatste" } else { "eerste" };
-                            return Ok((format!("Dit is de {end} zender in de lijst."), None));
+                            let end = if action == ID_NEXT { t!("laatste", "last") } else { t!("eerste", "first") };
+                            return Ok((
+                                tf!("Dit is de {end} zender in de lijst.", "This is the {end} station in the list."),
+                                None,
+                            ));
                         };
                         let item = stations.items[index].clone();
                         let result = on_radio.iter().try_for_each(|lead| lead.play_item(&item));
@@ -1208,14 +1300,17 @@ impl Window {
                         stations.index = index;
                         stations.uri = first.current_uri().unwrap_or(stations.uri);
                         let message = match result {
-                            Ok(()) => format!("{} speelt.", item.title),
-                            Err(why) => format!("{} afspelen lukte niet: {}.", item.title, explain(&why)),
+                            Ok(()) => tf!("{} speelt.", "{} is playing.", item.title),
+                            Err(why) => {
+                                tf!("{} afspelen lukte niet: {}.", "Couldn't play {}: {}.", item.title, explain(&why))
+                            }
                         };
                         return Ok((message, Some(stations)));
                     }
                 }
                 if action == ID_PLAY && !pausing {
-                    return speakers::resume(&all, &chosen, last.as_deref()).map(|()| ("Speelt.".to_owned(), None));
+                    return speakers::resume(&all, &chosen, last.as_deref())
+                        .map(|()| (t!("Speelt.", "Playing.").to_owned(), None));
                 }
                 for lead in leads {
                     match action {
@@ -1227,16 +1322,18 @@ impl Window {
                         },
                     }
                     .map_err(|e| match e {
-                        Error::Rejected(..) if action != ID_PLAY => {
-                            "bij wat er nu speelt is er geen vorige of volgende".to_owned()
-                        }
+                        Error::Rejected(..) if action != ID_PLAY => t!(
+                            "bij wat er nu speelt is er geen vorige of volgende",
+                            "there is no previous or next with what is playing now"
+                        )
+                        .to_owned(),
                         e => explain(&e),
                     })?;
                 }
                 let message = match action {
-                    ID_NEXT => "Volgende.",
-                    ID_PREVIOUS => "Vorige.",
-                    _ => PAUSED,
+                    ID_NEXT => t!("Volgende.", "Next."),
+                    ID_PREVIOUS => t!("Vorige.", "Previous."),
+                    _ => paused(),
                 };
                 Ok((message.to_owned(), None))
             },
@@ -1247,12 +1344,12 @@ impl Window {
                         if stations.is_some() {
                             w.state.borrow_mut().stations = stations;
                         }
-                        if message == PAUSED {
+                        if message == paused() {
                             w.state.borrow_mut().paused = true;
                         }
                         w.say(&message);
                     }
-                    Err(why) => w.say(&format!("Dat lukte niet: {why}.")),
+                    Err(why) => w.say(&tf!("Dat lukte niet: {why}.", "That didn't work: {why}.")),
                 }
                 w.poll();
             },
@@ -1292,7 +1389,10 @@ impl Window {
                     w.refresh_home();
                     w.load_rates();
                 }
-                Err(why) => w.say(&format!("De muziekdiensten konden niet worden opgehaald: {why}.")),
+                Err(why) => w.say(&tf!(
+                    "De muziekdiensten konden niet worden opgehaald: {why}.",
+                    "The music services couldn't be loaded: {why}."
+                )),
             },
         );
     }
@@ -1326,8 +1426,8 @@ impl Window {
         self.scope.clear();
         for scope in &scopes {
             self.scope.append(match scope {
-                Scope::All => "Al je bronnen",
-                Scope::Library => "Muziekbibliotheek",
+                Scope::All => t!("Al je bronnen", "All your sources"),
+                Scope::Library => t!("Muziekbibliotheek", "Music library"),
                 Scope::Service(service) => &service.name,
             });
         }
@@ -1358,7 +1458,7 @@ impl Window {
     fn any_speaker(&self) -> Option<Renderer> {
         let found = self.state.borrow().speakers.first().map(|s| s.device.clone());
         if found.is_none() {
-            self.say("Er zijn nog geen speakers gevonden.");
+            self.say(t!("Er zijn nog geen speakers gevonden.", "No speakers have been found yet."));
         }
         found
     }
@@ -1366,7 +1466,7 @@ impl Window {
     fn catalog(&self) -> Option<Arc<Catalog>> {
         let found = self.state.borrow().catalog.clone();
         if found.is_none() {
-            self.say("De muziekdiensten zijn nog niet geladen.");
+            self.say(t!("De muziekdiensten zijn nog niet geladen.", "The music services haven't loaded yet."));
         }
         found
     }
@@ -1378,7 +1478,7 @@ impl Window {
                 self.show_streams(0);
             }
             Some(Some(Thing::Sonos(item))) if item.can_open() => {
-                let title = item_row(&item).trim_end_matches(", map").to_owned();
+                let title = item_row(&item).trim_end_matches(t!(", map", ", folder")).to_owned();
                 self.open_place(title, Place::Sonos(item.id));
             }
             Some(Some(Thing::Service(service))) => {
@@ -1391,7 +1491,12 @@ impl Window {
                 if let Some(catalog) = self.catalog() {
                     let things: Vec<Thing> = catalog.all().iter().cloned().map(Thing::Service).collect();
                     let total = things.len();
-                    self.enter(Level::new("Alle muziekdiensten".into(), Place::Fixed, things, total));
+                    self.enter(Level::new(
+                        t!("Alle muziekdiensten", "All music services").into(),
+                        Place::Fixed,
+                        things,
+                        total,
+                    ));
                 }
             }
             Some(Some(Thing::Queued(item))) => self.play_queued(item),
@@ -1464,7 +1569,7 @@ impl Window {
         self.fetch(place, 0, move |w, result| {
             w.done();
             match (result, kept) {
-                (Ok((things, _)), _) if things.is_empty() => w.say(&format!("{title} is leeg.")),
+                (Ok((things, _)), _) if things.is_empty() => w.say(&tf!("{title} is leeg.", "{title} is empty.")),
                 (Ok((things, total)), place) => {
                     if let Some(key) = used {
                         own::count_use(&key);
@@ -1472,7 +1577,9 @@ impl Window {
                     w.enter(Level::new(title, place, things, total));
                 }
                 (Err(Fault::Login), Place::Service(service, _)) => w.ask_login(service),
-                (Err(fault), _) => w.say(&format!("{title} kon niet worden geopend: {}.", fault.text())),
+                (Err(fault), _) => {
+                    w.say(&tf!("{title} kon niet worden geopend: {}.", "{title} couldn't be opened: {}.", fault.text()))
+                }
             }
         });
     }
@@ -1510,9 +1617,9 @@ impl Window {
                         }
                     }
                     w.show_level();
-                    w.say(&format!("{} geladen.", count(added, "item", "items")));
+                    w.say(&tf!("{} geladen.", "{} loaded.", count(added, "item", "items")));
                 }
-                Err(fault) => w.say(&format!("Laden lukte niet: {}.", fault.text())),
+                Err(fault) => w.say(&tf!("Laden lukte niet: {}.", "Loading failed: {}.", fault.text())),
             }
         });
     }
@@ -1535,7 +1642,7 @@ impl Window {
                 }
                 self.say(&title);
             }
-            None => self.say("Je bent al bij het begin."),
+            None => self.say(t!("Je bent al bij het begin.", "You are already at the start.")),
         }
     }
 
@@ -1544,15 +1651,18 @@ impl Window {
     fn show_streams(&self, selected: usize) {
         let things: Vec<Thing> = own::streams().iter().map(|s| Thing::Sonos(s.item())).collect();
         let total = things.len();
-        let mut level = Level::new("Mijn radiostreams".into(), Place::Streams, things, total);
+        let mut level = Level::new(t!("Mijn radiostreams", "My radio streams").into(), Place::Streams, things, total);
         level.selected = selected as u32;
         self.enter(level);
     }
 
     fn open_file(&self) {
         let dialog = FileDialog::builder(&self.frame)
-            .with_message("Radiobestand openen")
-            .with_wildcard("Radiobestanden (*.pls;*.m3u;*.m3u8)|*.pls;*.m3u;*.m3u8|Alle bestanden|*.*")
+            .with_message(t!("Radiobestand openen", "Open radio file"))
+            .with_wildcard(t!(
+                "Radiobestanden (*.pls;*.m3u;*.m3u8)|*.pls;*.m3u;*.m3u8|Alle bestanden|*.*",
+                "Radio files (*.pls;*.m3u;*.m3u8)|*.pls;*.m3u;*.m3u8|All files|*.*"
+            ))
             .with_style(FileDialogStyle::Open | FileDialogStyle::FileMustExist)
             .build();
         if dialog.show_modal() == ID_OK
@@ -1563,14 +1673,18 @@ impl Window {
     }
 
     fn open_address(&self) {
-        let question = "Adres van de radiostream, of van een PLS- of M3U-lijst:";
-        let dialog = TextEntryDialog::builder(&self.frame, question, "Radiostream openen").build();
+        let question = t!(
+            "Adres van de radiostream, of van een PLS- of M3U-lijst:",
+            "Address of the radio stream, or of a PLS or M3U list:"
+        );
+        let dialog =
+            TextEntryDialog::builder(&self.frame, question, t!("Radiostream openen", "Open radio stream")).build();
         if dialog.show_modal() != ID_OK {
             return;
         }
         let address = dialog.get_value().unwrap_or_default();
         if self.begin() {
-            self.say("Het adres wordt bekeken.");
+            self.say(t!("Het adres wordt bekeken.", "Checking the address."));
             background(
                 move || own::read_address(&address),
                 |w, result| {
@@ -1586,9 +1700,13 @@ impl Window {
         if let [one] = found.as_mut_slice()
             && one.is_unnamed()
         {
-            let dialog = TextEntryDialog::builder(&self.frame, "Naam voor deze radiostream:", "Radiostream benoemen")
-                .with_default_value(&one.title)
-                .build();
+            let dialog = TextEntryDialog::builder(
+                &self.frame,
+                t!("Naam voor deze radiostream:", "Name for this radio stream:"),
+                t!("Radiostream benoemen", "Name radio stream"),
+            )
+            .with_default_value(&one.title)
+            .build();
             if dialog.show_modal() == ID_OK
                 && let Some(name) = dialog.get_value().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty())
             {
@@ -1603,13 +1721,21 @@ impl Window {
             Ok(found) => found,
             Err(why) => {
                 self.sources.set_focus();
-                self.say(&format!("Openen lukte niet: {why}."));
+                self.say(&tf!("Openen lukte niet: {why}.", "Opening failed: {why}."));
                 return;
             }
         };
         let message = match found.as_slice() {
-            [one] => format!("{} staat in Mijn radiostreams. Enter speelt af.", one.title),
-            all => format!("{} streams staan in Mijn radiostreams. Enter speelt af.", all.len()),
+            [one] => tf!(
+                "{} staat in Mijn radiostreams. Enter speelt af.",
+                "{} is in My radio streams. Enter plays it.",
+                one.title
+            ),
+            all => tf!(
+                "{} streams staan in Mijn radiostreams. Enter speelt af.",
+                "{} streams are in My radio streams. Enter plays one.",
+                all.len()
+            ),
         };
         let place = own::add_streams(found);
         self.state.borrow_mut().levels.truncate(1);
@@ -1631,7 +1757,10 @@ impl Window {
         if self.state.borrow().levels.len() == 1 {
             match self.selected_thing() {
                 Some(Some(Thing::Service(service))) => self.hide_service(&service),
-                _ => self.say("Alleen een muziekdienst kun je uit de bronnen halen."),
+                _ => self.say(t!(
+                    "Alleen een muziekdienst kun je uit de bronnen halen.",
+                    "Only a music service can be removed from the sources."
+                )),
             }
             return;
         }
@@ -1646,7 +1775,7 @@ impl Window {
             level.total = level.things.len();
         }
         self.show_level();
-        self.say(&format!("{} verwijderd.", item.title));
+        self.say(&tf!("{} verwijderd.", "{} removed.", item.title));
     }
 
     // Vastzetten
@@ -1657,31 +1786,38 @@ impl Window {
         let (key, name) = match &thing {
             Some(thing @ (Thing::Service(service) | Thing::In(service, _))) => (thing_key(thing), service.name.clone()),
             Some(thing @ Thing::Sonos(item)) if at_home => (thing_key(thing), item.title.clone()),
-            Some(thing @ Thing::Streams) => (thing_key(thing), "Mijn radiostreams".to_owned()),
+            Some(thing @ Thing::Streams) => (thing_key(thing), t!("Mijn radiostreams", "My radio streams").to_owned()),
             _ => (None, String::new()),
         };
         let Some(key) = key else {
-            self.say("Vastzetten kan met een muziekdienst of een bron uit het begin van de lijst.");
+            self.say(t!(
+                "Vastzetten kan met een muziekdienst of een bron uit het begin van de lijst.",
+                "You can pin a music service, or a source from the first list."
+            ));
             return;
         };
         if own::pin(&key) != Some(true) {
             own::set_pin(&key, Some(true));
             self.show_pins();
-            self.say(&format!("{name} vastgezet bovenaan de bronnen."));
+            self.say(&tf!("{name} vastgezet bovenaan de bronnen.", "{name} pinned at the top of the sources."));
         } else if let Some(Thing::Service(service) | Thing::In(service, _)) = &thing {
             self.hide_service(service);
         } else {
             // De vaste bronnen van Sonos blijven altijd in de lijst.
             own::set_pin(&key, None);
             self.show_pins();
-            self.say(&format!("{name} losgemaakt."));
+            self.say(&tf!("{name} losgemaakt.", "{name} unpinned."));
         }
     }
 
     fn hide_service(&self, service: &Service) {
         own::set_pin(&service.key(), Some(false));
         self.show_pins();
-        self.say(&format!("{} uit de bronnen gehaald. Je vindt hem terug in Alle muziekdiensten.", service.name));
+        self.say(&tf!(
+            "{} uit de bronnen gehaald. Je vindt hem terug in Alle muziekdiensten.",
+            "{} removed from the sources. You can find it again in All music services.",
+            service.name
+        ));
     }
 
     fn show_pins(&self) {
@@ -1695,13 +1831,16 @@ impl Window {
     // Sonos-favorieten
 
     fn keep_selected(&self) {
-        const REFUSED: &str = "Dit kan geen favoriet worden. Kies een zender, nummer, album of afspeellijst.";
+        let refused = t!(
+            "Dit kan geen favoriet worden. Kies een zender, nummer, album of afspeellijst.",
+            "This can't become a favorite. Choose a station, track, album or playlist."
+        );
         let Some(catalog) = self.catalog() else {
             return;
         };
         let found = match self.selected_thing() {
             Some(Some(Thing::Sonos(item))) if item.id.starts_with("FV:2/") => {
-                self.say(&format!("{} staat al bij je favorieten.", item.title));
+                self.say(&tf!("{} staat al bij je favorieten.", "{} is already in your favorites.", item.title));
                 return;
             }
             Some(Some(Thing::In(service, entry))) if entry.can_play => {
@@ -1711,11 +1850,11 @@ impl Window {
             Some(Some(Thing::Queued(item))) => catalog.keepable(&item.uri, &item.title),
             Some(Some(Thing::Sonos(item))) if item.can_play() => {
                 let from = if item.id.starts_with("R:") {
-                    "Radiostream"
+                    t!("Radiostream", "Radio stream")
                 } else if item.id.starts_with(PLAYLISTS) {
-                    "Sonos-afspeellijst"
+                    t!("Sonos-afspeellijst", "Sonos playlist")
                 } else {
-                    "Muziekbibliotheek"
+                    t!("Muziekbibliotheek", "Music library")
                 };
                 Some((item, from.to_owned()))
             }
@@ -1723,7 +1862,7 @@ impl Window {
         };
         match found {
             Some((item, from)) => self.keep(move || Ok((item, from))),
-            None => self.say(REFUSED),
+            None => self.say(refused),
         }
     }
 
@@ -1734,12 +1873,15 @@ impl Window {
         let playing = self.playing_now();
         let now = match playing.as_slice() {
             [] => {
-                self.say("Er speelt niets op de gekozen speakers.");
+                self.say(t!("Er speelt niets op de gekozen speakers.", "Nothing is playing on the chosen speakers."));
                 return;
             }
             [(_, now)] => now.clone(),
             _ => {
-                self.say("Er speelt meer dan een ding. Kies bij Speakers alleen de speaker waar het om gaat.");
+                self.say(t!(
+                    "Er speelt meer dan een ding. Kies bij Speakers alleen de speaker waar het om gaat.",
+                    "More than one thing is playing. In Speakers, choose only the speaker you mean."
+                ));
                 return;
             }
         };
@@ -1750,8 +1892,11 @@ impl Window {
             } else {
                 (&now.source.track, &now.title)
             };
-            let title = if title.is_empty() { "Zonder titel" } else { title };
-            catalog.keepable(uri, title).ok_or_else(|| "wat er nu speelt kan geen favoriet worden".to_owned())
+            let title = if title.is_empty() { t!("Zonder titel", "Untitled") } else { title };
+            catalog.keepable(uri, title).ok_or_else(|| {
+                t!("wat er nu speelt kan geen favoriet worden", "what is playing now can't become a favorite")
+                    .to_owned()
+            })
         });
     }
 
@@ -1775,12 +1920,14 @@ impl Window {
                     Ok((title, added, list)) => {
                         w.refresh_favourites(list);
                         w.say(&if added {
-                            format!("{title} toegevoegd aan je Sonos-favorieten.")
+                            tf!("{title} toegevoegd aan je Sonos-favorieten.", "{title} added to your Sonos favorites.")
                         } else {
-                            format!("{title} staat al bij je favorieten.")
+                            tf!("{title} staat al bij je favorieten.", "{title} is already in your favorites.")
                         });
                     }
-                    Err(why) => w.say(&format!("Toevoegen aan favorieten lukte niet: {why}.")),
+                    Err(why) => {
+                        w.say(&tf!("Toevoegen aan favorieten lukte niet: {why}.", "Adding to favorites failed: {why}."))
+                    }
                 }
             },
         );
@@ -1797,9 +1944,12 @@ impl Window {
         let (Some(item), Some(device)) = (item, self.any_speaker()) else {
             return;
         };
-        let question =
-            format!("Wil je {} uit je Sonos-favorieten verwijderen? Dat geldt ook voor de Sonos-app.", item.title);
-        let answer = MessageDialog::builder(&self.frame, &question, "Favoriet verwijderen")
+        let question = tf!(
+            "Wil je {} uit je Sonos-favorieten verwijderen? Dat geldt ook voor de Sonos-app.",
+            "Do you want to remove {} from your Sonos favorites? This also applies to the Sonos app.",
+            item.title
+        );
+        let answer = MessageDialog::builder(&self.frame, &question, t!("Favoriet verwijderen", "Remove favorite"))
             .with_style(MessageDialogStyle::YesNo | MessageDialogStyle::IconQuestion)
             .build()
             .show_modal();
@@ -1816,9 +1966,9 @@ impl Window {
                 match result {
                     Ok((title, list)) => {
                         w.refresh_favourites(list);
-                        w.say(&format!("{title} verwijderd uit je favorieten."));
+                        w.say(&tf!("{title} verwijderd uit je favorieten.", "{title} removed from your favorites."));
                     }
-                    Err(why) => w.say(&format!("Verwijderen lukte niet: {why}.")),
+                    Err(why) => w.say(&tf!("Verwijderen lukte niet: {why}.", "Removing failed: {why}.")),
                 }
             },
         );
@@ -1852,15 +2002,17 @@ impl Window {
     // Inloggen
 
     fn ask_login(&self, service: Arc<Service>) {
-        let question = format!(
+        let question = tf!(
             "Voor {0} moet je een keer inloggen. SonoRust opent daarvoor de inlogpagina van {0} in je browser. \
              Je wachtwoord komt niet bij SonoRust terecht. Wil je nu inloggen?",
+            "You need to sign in to {0} once. SonoRust opens the {0} sign-in page in your browser for that. SonoRust never sees your password. Do you want to sign in now?",
             service.name
         );
-        let answer = MessageDialog::builder(&self.frame, &question, &format!("Inloggen bij {}", service.name))
-            .with_style(MessageDialogStyle::YesNo | MessageDialogStyle::IconQuestion)
-            .build()
-            .show_modal();
+        let answer =
+            MessageDialog::builder(&self.frame, &question, &tf!("Inloggen bij {}", "Sign in to {}", service.name))
+                .with_style(MessageDialogStyle::YesNo | MessageDialogStyle::IconQuestion)
+                .build()
+                .show_modal();
         let Some(catalog) = self.catalog().filter(|_| answer == ID_YES) else {
             return;
         };
@@ -1874,7 +2026,12 @@ impl Window {
                 w.done();
                 match result {
                     Ok(login) => w.wait_for_login(catalog, service, login),
-                    Err(fault) => w.say(&format!("Inloggen bij {} lukte niet: {}.", service.name, fault.text())),
+                    Err(fault) => w.say(&tf!(
+                        "Inloggen bij {} lukte niet: {}.",
+                        "Signing in to {} failed: {}.",
+                        service.name,
+                        fault.text()
+                    )),
                 }
             },
         );
@@ -1882,18 +2039,24 @@ impl Window {
 
     fn wait_for_login(&self, catalog: Arc<Catalog>, service: Arc<Service>, login: Login) {
         if let Some(code) = &login.code {
-            let text =
-                format!("Vul op de pagina van {} deze code in: {code}. Kies OK om de pagina te openen.", service.name);
-            MessageDialog::builder(&self.frame, &text, "Code om in te loggen")
+            let text = tf!(
+                "Vul op de pagina van {} deze code in: {code}. Kies OK om de pagina te openen.",
+                "Enter this code on the {} page: {code}. Choose OK to open the page.",
+                service.name
+            );
+            MessageDialog::builder(&self.frame, &text, t!("Code om in te loggen", "Sign-in code"))
                 .with_style(MessageDialogStyle::OK)
                 .build()
                 .show_modal();
         }
         if !wxdragon::utils::launch_default_browser(&login.page, BrowserLaunchFlags::Default) {
-            self.say("Je browser kon niet worden geopend.");
+            self.say(t!("Je browser kon niet worden geopend.", "Your browser couldn't be opened."));
             return;
         }
-        self.say("De inlogpagina is geopend in je browser. Kom hier terug als je klaar bent.");
+        self.say(t!(
+            "De inlogpagina is geopend in je browser. Kom hier terug als je klaar bent.",
+            "The sign-in page is open in your browser. Come back here when you are done."
+        ));
         let attempt = LOGIN.fetch_add(1, Ordering::AcqRel) + 1;
         let current = move || LOGIN.load(Ordering::Acquire) == attempt;
         let name = Arc::clone(&service);
@@ -1903,10 +2066,19 @@ impl Window {
                 Ok(()) => {
                     w.refresh_home();
                     w.show_level();
-                    w.say(&format!("Je bent ingelogd bij {}. Open de dienst bij Bronnen.", service.name));
+                    w.say(&tf!(
+                        "Je bent ingelogd bij {}. Open de dienst bij Bronnen.",
+                        "You are signed in to {}. Open the service in Sources.",
+                        service.name
+                    ));
                 }
                 Err(_) if !current() => {}
-                Err(fault) => w.say(&format!("Inloggen bij {} lukte niet: {}.", service.name, fault.text())),
+                Err(fault) => w.say(&tf!(
+                    "Inloggen bij {} lukte niet: {}.",
+                    "Signing in to {} failed: {}.",
+                    service.name,
+                    fault.text()
+                )),
             },
         );
     }
@@ -1916,16 +2088,19 @@ impl Window {
             Some(Some(Thing::Service(service) | Thing::In(service, _))) if service.is_linked() => {
                 service.log_out();
                 self.refresh_home();
-                self.say(&format!("Uitgelogd bij {}.", service.name));
+                self.say(&tf!("Uitgelogd bij {}.", "Signed out of {}.", service.name));
             }
-            _ => self.say("Selecteer eerst een dienst waarbij je bent ingelogd."),
+            _ => self.say(t!(
+                "Selecteer eerst een dienst waarbij je bent ingelogd.",
+                "Select a service you are signed in to first."
+            )),
         }
     }
 
     fn search(&self) {
         let text = self.query.get_value().trim().to_owned();
         if text.is_empty() {
-            self.say("Typ eerst een zoekterm.");
+            self.say(t!("Typ eerst een zoekterm.", "Type something to search for first."));
             return;
         }
         let Some(device) = self.any_speaker() else {
@@ -1939,7 +2114,7 @@ impl Window {
         if !self.begin() {
             return;
         }
-        self.say("Zoeken.");
+        self.say(t!("Zoeken.", "Searching."));
         background(
             move || {
                 let services: Vec<Arc<Service>> = match (&scope, &catalog) {
@@ -1959,7 +2134,9 @@ impl Window {
                         .collect();
                     match library.and_then(|l| l.join().ok()) {
                         Some(Ok(items)) => things.extend(items.into_iter().map(Thing::Sonos)),
-                        Some(Err(error)) => problems.push(format!("Muziekbibliotheek: {}", explain(&error))),
+                        Some(Err(error)) => {
+                            problems.push(tf!("Muziekbibliotheek: {}", "Music library: {}", explain(&error)))
+                        }
                         None => {}
                     }
                     for (service, task) in tasks {
@@ -1978,15 +2155,24 @@ impl Window {
                 w.done();
                 let trouble = if problems.is_empty() { String::new() } else { format!(" {}.", problems.join(". ")) };
                 if things.is_empty() {
-                    w.say(&format!("Niets gevonden voor {text}.{trouble}"));
+                    w.say(&tf!("Niets gevonden voor {text}.{trouble}", "Nothing found for {text}.{trouble}"));
                     return;
                 }
                 w.state.borrow_mut().levels.truncate(1);
                 let total = things.len();
-                w.enter(Level::new(format!("Zoekresultaten voor {text}"), Place::Results, things, total));
+                w.enter(Level::new(
+                    tf!("Zoekresultaten voor {text}", "Search results for {text}"),
+                    Place::Results,
+                    things,
+                    total,
+                ));
                 w.sources.set_focus();
                 if !trouble.is_empty() {
-                    w.say(&format!("{} gevonden.{trouble}", count(total, "resultaat", "resultaten")));
+                    w.say(&tf!(
+                        "{} gevonden.{trouble}",
+                        "{} found.{trouble}",
+                        count(total, t!("resultaat", "result"), t!("resultaten", "results"))
+                    ));
                 }
             },
         );
@@ -2001,16 +2187,22 @@ impl Window {
                 (catalog.playable(&service, &entry), Some(service))
             }
             Some(Some(_)) => {
-                self.say("Dit kan niet in een keer worden afgespeeld. Open het met Enter.");
+                self.say(t!(
+                    "Dit kan niet in een keer worden afgespeeld. Open het met Enter.",
+                    "This can't be played all at once. Open it with Enter."
+                ));
                 return None;
             }
             _ => return None,
         };
         if !item.can_play() {
             self.say(if item.can_open() {
-                "Deze map kan niet in een keer worden afgespeeld. Open hem met Enter."
+                t!(
+                    "Deze map kan niet in een keer worden afgespeeld. Open hem met Enter.",
+                    "This folder can't be played all at once. Open it with Enter."
+                )
             } else {
-                "Dit is alleen te openen in de Sonos-app."
+                t!("Dit is alleen te openen in de Sonos-app.", "This can only be opened in the Sonos app.")
             });
             return None;
         }
@@ -2052,12 +2244,15 @@ impl Window {
                 let (lead, current, items, total) = match result {
                     Ok(found) => found,
                     Err(why) => {
-                        w.say(&format!("De wachtrij kon niet worden opgehaald: {why}."));
+                        w.say(&tf!(
+                            "De wachtrij kon niet worden opgehaald: {why}.",
+                            "The queue couldn't be loaded: {why}."
+                        ));
                         return;
                     }
                 };
                 if items.is_empty() {
-                    w.say("De wachtrij is leeg.");
+                    w.say(t!("De wachtrij is leeg.", "The queue is empty."));
                     return;
                 }
                 {
@@ -2069,16 +2264,16 @@ impl Window {
                     }
                 }
                 let things: Vec<Thing> = items.into_iter().map(Thing::Queued).collect();
-                let mut title = "Wachtrij".to_owned();
+                let mut title = t!("Wachtrij", "Queue").to_owned();
                 if let Some(current) = current {
-                    title += &format!(", nummer {current} is aan de beurt");
+                    title += &tf!(", nummer {current} is aan de beurt", ", track {current} is up now");
                 }
-                let mut level = Level::new("Wachtrij".into(), Place::Queue(Box::new(lead)), things, total);
+                let mut level = Level::new(t!("Wachtrij", "Queue").into(), Place::Queue(Box::new(lead)), things, total);
                 level.selected = current.map_or(0, |c| c as u32 - 1);
                 w.state.borrow_mut().levels.push(level);
                 w.show_level();
                 w.sources.set_focus();
-                w.say(&format!("{title}, {}", count(total, "nummer", "nummers")));
+                w.say(&format!("{title}, {}", count(total, t!("nummer", "track"), t!("nummers", "tracks"))));
             },
         );
     }
@@ -2104,8 +2299,8 @@ impl Window {
             |w, result| {
                 w.done();
                 match result {
-                    Ok(title) => w.say(&format!("{title} speelt.")),
-                    Err(why) => w.say(&format!("Afspelen lukte niet: {why}.")),
+                    Ok(title) => w.say(&tf!("{title} speelt.", "{title} is playing.")),
+                    Err(why) => w.say(&tf!("Afspelen lukte niet: {why}.", "Playing failed: {why}.")),
                 }
                 w.poll();
             },
@@ -2116,7 +2311,7 @@ impl Window {
         let (Some(Some(Thing::Queued(item))), Some((lead, number))) = (self.selected_thing(), self.queue_place())
         else {
             self.say(
-                "Hier valt niets te verwijderen. Dat kan in de wachtrij, in Mijn radiostreams en in Sonos-favorieten.",
+                t!("Hier valt niets te verwijderen. Dat kan in de wachtrij, in Mijn radiostreams en in Sonos-favorieten.", "There is nothing to remove here. You can remove things in the queue, in My radio streams and in Sonos favorites."),
             );
             return;
         };
@@ -2131,7 +2326,7 @@ impl Window {
                 let item = match result {
                     Ok(item) => item,
                     Err(why) => {
-                        w.say(&format!("Verwijderen lukte niet: {why}."));
+                        w.say(&tf!("Verwijderen lukte niet: {why}.", "Removing failed: {why}."));
                         return;
                     }
                 };
@@ -2150,7 +2345,7 @@ impl Window {
                 if shown {
                     w.show_level();
                 }
-                w.say(&format!("{} verwijderd.", item.title));
+                w.say(&tf!("{} verwijderd.", "{} removed.", item.title));
             },
         );
     }
@@ -2160,7 +2355,7 @@ impl Window {
             return;
         };
         if item.is_stream() {
-            self.say("Een radiozender kan niet in de wachtrij.");
+            self.say(t!("Een radiozender kan niet in de wachtrij.", "A radio station can't go in the queue."));
             return;
         }
         let Some(lead) = self.lead() else {
@@ -2174,8 +2369,8 @@ impl Window {
             |w, result| {
                 w.done();
                 match result {
-                    Ok(title) => w.say(&format!("{title} toegevoegd aan de wachtrij.")),
-                    Err(why) => w.say(&format!("Toevoegen lukte niet: {why}.")),
+                    Ok(title) => w.say(&tf!("{title} toegevoegd aan de wachtrij.", "{title} added to the queue.")),
+                    Err(why) => w.say(&tf!("Toevoegen lukte niet: {why}.", "Adding failed: {why}.")),
                 }
             },
         );
@@ -2196,9 +2391,11 @@ impl Window {
             |w, result| {
                 w.done();
                 match result {
-                    Ok(true) => w.say("Shuffle aan."),
-                    Ok(false) => w.say("Shuffle uit."),
-                    Err(why) => w.say(&format!("Shuffle is niet gewijzigd: {}.", explain(&why))),
+                    Ok(true) => w.say(t!("Shuffle aan.", "Shuffle on.")),
+                    Ok(false) => w.say(t!("Shuffle uit.", "Shuffle off.")),
+                    Err(why) => {
+                        w.say(&tf!("Shuffle is niet gewijzigd: {}.", "Shuffle not changed: {}.", explain(&why)))
+                    }
                 }
             },
         );
@@ -2255,12 +2452,13 @@ impl Window {
                 w.done();
                 let result = result.map(|stations| w.state.borrow_mut().stations = stations);
                 match (result, service) {
-                    (Ok(()), _) => w.say(&format!("{title} speelt.")),
-                    (Err(why), Some(service)) => w.say(&format!(
+                    (Ok(()), _) => w.say(&tf!("{title} speelt.", "{title} is playing.")),
+                    (Err(why), Some(service)) => w.say(&tf!(
                         "Afspelen lukte niet: {why}. Controleer of {} ook in de Sonos-app is toegevoegd.",
+                        "Playing failed: {why}. Check that {} has also been added in the Sonos app.",
                         service.name
                     )),
-                    (Err(why), None) => w.say(&format!("Afspelen lukte niet: {why}.")),
+                    (Err(why), None) => w.say(&tf!("Afspelen lukte niet: {why}.", "Playing failed: {why}.")),
                 }
                 w.poll();
             },
@@ -2348,8 +2546,8 @@ impl Window {
                 move || live.map(Live::stop),
                 |w, _| {
                     w.done();
-                    w.stream.set_label("S&tream starten");
-                    w.say("Stream gestopt.");
+                    w.stream.set_label(t!("S&tream starten", "Start strea&m"));
+                    w.say(t!("Stream gestopt.", "Stream stopped."));
                     w.poll();
                 },
             );
@@ -2361,12 +2559,15 @@ impl Window {
             if entry.name.is_empty() {
                 // De schermlezer blijft op de pc. Zonder schermlezer valt alleen SonoRust zelf erbuiten.
                 let pid = audio::screen_reader().unwrap_or_else(std::process::id);
-                return Some((Source::AllBut { pid }, "Geluid van de pc".to_owned()));
+                return Some((Source::AllBut { pid }, t!("Geluid van de pc", "Sound from the PC").to_owned()));
             }
             Some((entry.source.clone(), entry.name.clone()))
         });
         let Some((source, title)) = picked else {
-            self.say("Kies eerst een app bij Geluid van deze pc. Een app komt in de lijst zodra hij geluid maakt.");
+            self.say(t!(
+                "Kies eerst een app bij Geluid van deze pc. Een app komt in de lijst zodra hij geluid maakt.",
+                "Choose an app in Sound from this PC first. An app appears in the list as soon as it makes sound."
+            ));
             return;
         };
         let Some((all, chosen)) = self.targets() else {
@@ -2375,7 +2576,7 @@ impl Window {
         if !self.begin() {
             return;
         }
-        self.say("Stream starten.");
+        self.say(t!("Stream starten.", "Starting stream."));
         let name = title.clone();
         background(
             move || speakers::gather(&all, &chosen).and_then(|lead| Live::start(source, &title, lead)),
@@ -2384,10 +2585,13 @@ impl Window {
                 match result {
                     Ok(live) => {
                         w.state.borrow_mut().live = Some(live);
-                        w.stream.set_label("S&tream stoppen");
-                        w.say(&format!("{name} klinkt nu op de gekozen speakers, en niet meer op deze pc."));
+                        w.stream.set_label(t!("S&tream stoppen", "Stop strea&m"));
+                        w.say(&tf!(
+                            "{name} klinkt nu op de gekozen speakers, en niet meer op deze pc.",
+                            "{name} now plays on the chosen speakers, and no longer on this PC."
+                        ));
                     }
-                    Err(why) => w.say(&format!("Streamen lukte niet: {why}.")),
+                    Err(why) => w.say(&tf!("Streamen lukte niet: {why}.", "Streaming failed: {why}.")),
                 }
                 w.poll();
             },

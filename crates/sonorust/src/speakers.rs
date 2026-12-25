@@ -8,7 +8,10 @@ use airtandem_upnp::{
     sonos::{Battery, FAVOURITE_CHANGED, Group, QUEUE_CHANGED},
 };
 
-use crate::now::Now;
+use crate::{
+    lang::{t, tf},
+    now::Now,
+};
 
 #[derive(Clone)]
 pub struct Speaker {
@@ -31,18 +34,30 @@ impl Speaker {
 
 pub fn explain(error: &Error) -> String {
     match error {
-        Error::Network(_) => "de speaker is niet bereikbaar".into(),
-        Error::Rejected(701, _) => "dat kan de speaker nu niet doen".into(),
-        Error::Rejected(712, _) => "dat kan niet bij wat er nu speelt".into(),
-        Error::Rejected(code, _) => format!("de speaker weigerde de opdracht, foutcode {code}"),
-        Error::Invalid(why) if why.as_str() == QUEUE_CHANGED => {
-            "de wachtrij is intussen veranderd, open hem opnieuw met Control+4".into()
+        Error::Network(_) => t!("de speaker is niet bereikbaar", "the speaker can't be reached").into(),
+        Error::Rejected(701, _) => t!("dat kan de speaker nu niet doen", "the speaker can't do that right now").into(),
+        Error::Rejected(712, _) => {
+            t!("dat kan niet bij wat er nu speelt", "that isn't possible with what is playing now").into()
         }
-        Error::Invalid(why) if why.as_str() == FAVOURITE_CHANGED => {
-            "je favorieten zijn intussen veranderd, open de map opnieuw".into()
+        Error::Rejected(code, _) => {
+            tf!("de speaker weigerde de opdracht, foutcode {code}", "the speaker refused, error code {code}")
         }
-        Error::Invalid(_) => "de speaker gaf een onverwacht antwoord".into(),
-        Error::NotLocal => "dat adres hoort niet bij je eigen netwerk".into(),
+        Error::Invalid(why) if why.as_str() == QUEUE_CHANGED => t!(
+            "de wachtrij is intussen veranderd, open hem opnieuw met Control+4",
+            "the queue has changed in the meantime, open it again with Control+4"
+        )
+        .into(),
+        Error::Invalid(why) if why.as_str() == FAVOURITE_CHANGED => t!(
+            "je favorieten zijn intussen veranderd, open de map opnieuw",
+            "your favorites have changed in the meantime, open the folder again"
+        )
+        .into(),
+        Error::Invalid(_) => {
+            t!("de speaker gaf een onverwacht antwoord", "the speaker gave an unexpected answer").into()
+        }
+        Error::NotLocal => {
+            t!("dat adres hoort niet bij je eigen netwerk", "that address isn't on your own network").into()
+        }
     }
 }
 
@@ -94,7 +109,7 @@ pub fn resume(speakers: &[Speaker], chosen: &[String], last: Option<&str>) -> Re
         .collect();
     leads.sort_by_key(|s| Some(s.id()) != last);
     let alone = leads.len() == 1;
-    let mut trouble = "er is niets om verder mee te gaan".to_owned();
+    let mut trouble = t!("er is niets om verder mee te gaan", "there is nothing to resume").to_owned();
     for lead in leads {
         if !alone && lead.device.current_uri().is_ok_and(|uri| uri.is_empty()) {
             continue;
@@ -137,18 +152,25 @@ fn plan(groups: &[Group], chosen: &[String]) -> Option<(String, bool, Vec<String
 /// Zet precies de gekozen speakers samen in een groep, en geeft de leider terug.
 pub fn gather(speakers: &[Speaker], chosen: &[String]) -> Result<Renderer, String> {
     let device = |id: &str| {
-        speakers.iter().find(|s| s.id() == id).map(|s| &s.device).ok_or_else(|| "een speaker is verdwenen".to_owned())
+        speakers
+            .iter()
+            .find(|s| s.id() == id)
+            .map(|s| &s.device)
+            .ok_or_else(|| t!("een speaker is verdwenen", "a speaker has disappeared").to_owned())
     };
-    let first = chosen.first().ok_or("er is geen speaker gekozen")?;
+    let first = chosen.first().ok_or(t!("er is geen speaker gekozen", "no speaker is chosen"))?;
     let groups = device(first)?.groups().map_err(|e| explain(&e))?;
-    let (lead, leaves, joins) = plan(&groups, chosen).ok_or("er is geen speaker gekozen")?;
+    let (lead, leaves, joins) =
+        plan(&groups, chosen).ok_or(t!("er is geen speaker gekozen", "no speaker is chosen"))?;
     let lead = device(&lead)?.clone();
     if leaves {
         lead.leave_group().map_err(|e| explain(&e))?;
     }
     for id in joins {
         let member = device(&id)?;
-        member.join(lead.uuid()).map_err(|e| format!("{} kon niet meedoen: {}", member.name, explain(&e)))?;
+        member
+            .join(lead.uuid())
+            .map_err(|e| tf!("{} kon niet meedoen: {}", "{} couldn't join: {}", member.name, explain(&e)))?;
     }
     Ok(lead)
 }

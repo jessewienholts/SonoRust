@@ -13,7 +13,7 @@ use airtandem_audio::{
 };
 use airtandem_upnp::{Body, Metadata, Open, Relay, Renderer, TransportState};
 
-use crate::speakers::explain;
+use crate::{lang::t, speakers::explain};
 
 type Closers = Arc<Mutex<Option<Vec<TapCloser>>>>;
 
@@ -38,9 +38,11 @@ impl Live {
         };
         let quiet = scope.map(Quiet::start);
         let hub = Hub::new();
-        let capture = Capture::start(source, quiet.is_some(), Arc::clone(&hub))
-            .map_err(|_| "het geluid van die app kon niet worden opgevangen".to_owned())?;
-        let failed = |_| "de stream kon niet worden klaargezet".to_owned();
+        let capture = Capture::start(source, quiet.is_some(), Arc::clone(&hub)).map_err(|_| {
+            t!("het geluid van die app kon niet worden opgevangen", "the sound of that app couldn't be captured")
+                .to_owned()
+        })?;
+        let failed = |_| t!("de stream kon niet worden klaargezet", "the stream couldn't be set up").to_owned();
         let relay = Relay::start(lead.address).map_err(failed)?;
         let closers: Closers = Arc::new(Mutex::new(Some(Vec::new())));
         let opened = Arc::clone(&closers);
@@ -69,7 +71,11 @@ impl Live {
                 _ => thread::sleep(Duration::from_secs(1)),
             }
         }
-        Err("de speaker begon niet met afspelen. Controleer of Windows Firewall SonoRust toestaat".into())
+        Err(t!(
+            "de speaker begon niet met afspelen. Controleer of Windows Firewall SonoRust toestaat",
+            "the speaker didn't start playing. Check that Windows Firewall allows SonoRust"
+        )
+        .into())
     }
 
     fn took_over(&self) -> bool {

@@ -10,7 +10,7 @@ use std::{
 use airtandem_upnp::sonos::Item;
 use serde_json::{Value, json};
 
-use crate::services;
+use crate::{lang::t, services};
 
 /// Groter is een lijst met radiostreams nooit.
 pub const LIST_LIMIT: u64 = 1_000_000;
@@ -199,15 +199,23 @@ fn parse_list(text: &str) -> Vec<Stream> {
 }
 
 pub fn read_file(path: &Path) -> Result<Vec<Stream>, String> {
-    let size = fs::metadata(path).map_err(|_| "het bestand is niet te lezen")?.len();
+    let size = fs::metadata(path).map_err(|_| t!("het bestand is niet te lezen", "the file can't be read"))?.len();
     if size > LIST_LIMIT {
-        return Err("het bestand is te groot voor een lijst met radiostreams".into());
+        return Err(t!(
+            "het bestand is te groot voor een lijst met radiostreams",
+            "the file is too big for a list of radio streams"
+        )
+        .into());
     }
-    let data = fs::read(path).map_err(|_| "het bestand is niet te lezen")?;
+    let data = fs::read(path).map_err(|_| t!("het bestand is niet te lezen", "the file can't be read"))?;
     // Oudere lijsten staan vaak nog in de tekencodering van voor UTF-8.
     let text = String::from_utf8(data).unwrap_or_else(|e| e.into_bytes().into_iter().map(char::from).collect());
     let found = parse_list(&text);
-    if found.is_empty() { Err("er staat geen radiostream in dit bestand".into()) } else { Ok(found) }
+    if found.is_empty() {
+        Err(t!("er staat geen radiostream in dit bestand", "there is no radio stream in this file").into())
+    } else {
+        Ok(found)
+    }
 }
 
 /// Kijkt wat er op een adres staat: een lijst met streams, of een stream zelf.
@@ -215,12 +223,16 @@ pub fn read_address(address: &str) -> Result<Vec<Stream>, String> {
     let address = address.trim();
     let url = if address.contains("://") { address.to_owned() } else { format!("http://{address}") };
     if address.is_empty() || !is_web(&url) {
-        return Err("dit is geen geldig internetadres".into());
+        return Err(t!("dit is geen geldig internetadres", "this isn't a valid internet address").into());
     }
     let page = services::look(&url)?;
     if let Some(text) = page.list.filter(|t| !t.contains("#EXT-X-")) {
         let found = parse_list(&text);
-        return if found.is_empty() { Err("er staat geen radiostream op dit adres".into()) } else { Ok(found) };
+        return if found.is_empty() {
+            Err(t!("er staat geen radiostream op dit adres", "there is no radio stream at this address").into())
+        } else {
+            Ok(found)
+        };
     }
     let title = page.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| host(&url));
     Ok(vec![Stream { title, url }])

@@ -15,7 +15,7 @@ tracing.workspace = true
 serde_json = "1.0"
 ureq = { version = "3.5", default-features = false, features = ["gzip", "native-tls"] }
 url = "2.5"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security_Cryptography"] }
 wx-utils = "0.5.3"
 wxdragon = { version = "0.9.25", default-features = false }
 

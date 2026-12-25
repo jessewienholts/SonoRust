@@ -22,7 +22,11 @@ use ureq::{
     tls::{RootCerts, TlsConfig, TlsProvider},
 };
 
-use crate::{now, own, protect, speakers::explain};
+use crate::{
+    lang::{self, t, tf},
+    now, own, protect,
+    speakers::explain,
+};
 
 const NAMESPACE: &str = "http://www.sonos.com/Services/1.1";
 const PAGE: usize = 100;
@@ -83,8 +87,8 @@ pub enum Fault {
 impl Fault {
     pub fn text(&self) -> String {
         match self {
-            Self::Login => "je moet eerst inloggen".into(),
-            Self::Waiting => "het inloggen is nog niet afgerond".into(),
+            Self::Login => t!("je moet eerst inloggen", "you need to sign in first").into(),
+            Self::Waiting => t!("het inloggen is nog niet afgerond", "signing in isn't finished yet").into(),
             Self::Other(why) => why.clone(),
         }
     }
@@ -148,7 +152,7 @@ fn get(url: &str) -> Option<String> {
     if !url.starts_with("https://") {
         return None;
     }
-    agent().get(url).header("Accept-Language", "nl-NL,nl;q=0.9,en;q=0.5").call().ok()?.body_mut().read_to_string().ok()
+    agent().get(url).header("Accept-Language", lang::accept()).call().ok()?.body_mut().read_to_string().ok()
 }
 
 /// Wat er op een adres van een radiostream staat.
@@ -161,14 +165,19 @@ pub struct Page {
 
 /// Bekijkt een adres dat de gebruiker heeft ingevuld. Van een stream worden alleen de kopregels gelezen.
 pub fn look(url: &str) -> Result<Page, String> {
-    let mut answer = agent().get(url).call().map_err(|_| "het adres is niet bereikbaar")?;
+    let mut answer =
+        agent().get(url).call().map_err(|_| t!("het adres is niet bereikbaar", "the address can't be reached"))?;
     if !answer.status().is_success() {
-        return Err(format!("het adres gaf foutcode {}", answer.status().as_u16()));
+        return Err(tf!("het adres gaf foutcode {}", "the address gave error code {}", answer.status().as_u16()));
     }
     let head = |name: &str| answer.headers().get(name).map(|v| String::from_utf8_lossy(v.as_bytes()).trim().to_owned());
     let (kind, name) = (head("content-type").unwrap_or_default().to_lowercase(), head("icy-name"));
     if kind.starts_with("text/html") {
-        return Err("op dit adres staat een webpagina, geen radiostream".into());
+        return Err(t!(
+            "op dit adres staat een webpagina, geen radiostream",
+            "this address has a web page, not a radio stream"
+        )
+        .into());
     }
     let path = url.split(['?', '#']).next().unwrap_or_default().to_lowercase();
     let sound = ["audio/mpeg", "audio/aac", "audio/ogg", "application/ogg"].iter().any(|k| kind.starts_with(k));
@@ -176,7 +185,10 @@ pub fn look(url: &str) -> Result<Page, String> {
         || !sound && [".pls", ".m3u", ".m3u8"].iter().any(|end| path.ends_with(end));
     let list = if listed {
         let body = answer.body_mut().with_config().limit(own::LIST_LIMIT);
-        Some(body.read_to_string().map_err(|_| "de lijst op dit adres is niet te lezen")?)
+        Some(
+            body.read_to_string()
+                .map_err(|_| t!("de lijst op dit adres is niet te lezen", "the list at this address can't be read"))?,
+        )
     } else {
         None
     };
@@ -212,7 +224,7 @@ fn rate_at(url: &str, duration_ms: Option<u64>, follow: bool) -> Option<String> 
             return rate_at(stream, duration_ms, false);
         }
         // De speaker kiest zelf uit wat er is, dus dit is het hoogste wat het kan zijn.
-        return now::hls_rate(&list).map(|rate| format!("tot {} kbps", (rate + 500) / 1000));
+        return now::hls_rate(&list).map(|rate| tf!("tot {} kbps", "up to {} kbps", (rate + 500) / 1000));
     }
     // Een bestand kan met een grote hoes beginnen; een stream komt niet veel sneller dan hij klinkt.
     let limit = if size.is_some() { 512 * 1024 } else { 24 * 1024 };
@@ -387,10 +399,10 @@ fn parse_fault(nodes: &[Node]) -> Option<Fault> {
     } else if has(&["AuthTokenExpired", "LoginInvalid", "LoginUnauthorized", "LoginDisabled", "SessionIdInvalid"]) {
         Fault::Login
     } else if has(&["NOT_LINKED_FAILURE"]) {
-        Fault::Other("de dienst heeft het inloggen afgebroken".into())
+        Fault::Other(t!("de dienst heeft het inloggen afgebroken", "the service cancelled the sign-in").into())
     } else {
         tracing::warn!(code, text, "a music service refused a request");
-        Fault::Other("de dienst weigerde de vraag".into())
+        Fault::Other(t!("de dienst weigerde de vraag", "the service refused the request").into())
     })
 }
 
@@ -453,10 +465,16 @@ impl Catalog {
             ..sonos::Item::default()
         };
         if let Some(file) = uri.strip_prefix("x-file-cifs:") {
-            return Some((item(format!("S:{file}"), "object.item.audioItem.musicTrack"), "Muziekbibliotheek".into()));
+            return Some((
+                item(format!("S:{file}"), "object.item.audioItem.musicTrack"),
+                t!("Muziekbibliotheek", "Music library").into(),
+            ));
         }
         if ["x-rincon-mp3radio:", "aac:", "hls-radio:"].iter().any(|p| uri.starts_with(p)) {
-            return Some((item("R:0/0/0".into(), "object.item.audioItem.audioBroadcast"), "Radiostream".into()));
+            return Some((
+                item("R:0/0/0".into(), "object.item.audioItem.audioBroadcast"),
+                t!("Radiostream", "Radio stream").into(),
+            ));
         }
         let (service, id) = self.origin(uri)?;
         let kind = match uri.split(':').next()? {
@@ -518,12 +536,12 @@ impl Catalog {
             .header("Content-Type", "text/xml; charset=\"utf-8\"")
             .header("SOAPACTION", format!("\"{NAMESPACE}#{action}\""))
             .header("X-Sonos-SWGen", "2")
-            .header("Accept-Language", "nl-NL,nl;q=0.9,en;q=0.5")
+            .header("Accept-Language", lang::accept())
             .send(body.as_str())
             .and_then(|mut answer| answer.body_mut().read_to_string())
-            .map_err(|_| other("de dienst is niet bereikbaar"))?;
+            .map_err(|_| other(t!("de dienst is niet bereikbaar", "the service can't be reached")))?;
         let nodes = elements(text.trim_start_matches('\u{feff}').trim())
-            .map_err(|_| other("de dienst gaf een onleesbaar antwoord"))?;
+            .map_err(|_| other(t!("de dienst gaf een onleesbaar antwoord", "the service gave an unreadable answer")))?;
         // Een vernieuwde sleutel komt als fout met een andere naam, maar vraagt hetzelfde vervolg.
         if text.contains("TokenRefreshRequired") {
             return Err((Fault::Login, nodes));
@@ -540,7 +558,9 @@ impl Catalog {
             return Err(Fault::Login);
         }
         if service.id == SONOS_RADIO && id.is_empty() {
-            let text = get(SONOS_RADIO_START).ok_or_else(|| Fault::Other("de dienst is niet bereikbaar".into()))?;
+            let text = get(SONOS_RADIO_START).ok_or_else(|| {
+                Fault::Other(t!("de dienst is niet bereikbaar", "the service can't be reached").into())
+            })?;
             let entries = parse_radio_start(&text);
             let total = entries.len();
             return Ok((entries, total));
@@ -559,7 +579,7 @@ impl Catalog {
         }
         let kinds = service.search_kinds();
         if kinds.is_empty() {
-            return Err(Fault::Other("deze dienst heeft geen zoekfunctie".into()));
+            return Err(Fault::Other(t!("deze dienst heeft geen zoekfunctie", "this service has no search").into()));
         }
         let answers: Vec<Result<Vec<Entry>, Fault>> = thread::scope(|scope| {
             let tasks: Vec<_> = kinds
@@ -603,7 +623,13 @@ impl Catalog {
         let field = |name: &str| child(&nodes, name).unwrap_or_default().to_owned();
         let (page, link) = (field("regUrl"), field("linkCode"));
         if !page.starts_with("https://") || link.is_empty() {
-            return Err(Fault::Other("deze dienst biedt geen inloggen via de browser aan".into()));
+            return Err(Fault::Other(
+                t!(
+                    "deze dienst biedt geen inloggen via de browser aan",
+                    "this service doesn't offer signing in through the browser"
+                )
+                .into(),
+            ));
         }
         let code = (field("showLinkCode") == "true").then(|| link.clone());
         Ok(Login { page, code, link, device: field("linkDeviceId") })
