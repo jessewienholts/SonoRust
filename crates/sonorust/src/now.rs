@@ -13,6 +13,7 @@ pub struct Now {
     pub artist: String,
     /// Leeg als het geen radio is.
     pub station: String,
+    pub radio: bool,
     /// Bitdiepte en samplefrequentie, als de speaker die meldt.
     pub quality: String,
     /// Waar de bitrate bij hoort.
@@ -32,6 +33,7 @@ impl Now {
     pub fn new(playing: Playing) -> Self {
         let radio = playing.is_stream();
         let mut now = Self {
+            radio,
             quality: quality(&playing.info),
             source: Source {
                 asked: playing.uri.clone(),

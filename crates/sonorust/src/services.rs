@@ -412,11 +412,13 @@ impl Catalog {
     }
 
     /// Diensten om meteen te tonen: waarop is ingelogd, wat in de favorieten staat, wat al is gebruikt, en
-    /// een paar bekende.
+    /// een paar bekende. Wat de gebruiker vastzet of weghaalt gaat voor.
     pub fn mine(&self) -> Vec<Arc<Service>> {
         let fixed: BTreeSet<u32> = [SPOTIFY, SONOS_RADIO, TUNEIN].into();
         let shown = |s: &&Arc<Service>| {
-            s.is_linked() || self.used.contains_key(&s.id) || fixed.contains(&s.id) || own::uses(&s.key()) > 0
+            own::pin(&s.key()).unwrap_or_else(|| {
+                s.is_linked() || self.used.contains_key(&s.id) || fixed.contains(&s.id) || own::uses(&s.key()) > 0
+            })
         };
         self.services.iter().filter(shown).cloned().collect()
     }
@@ -425,19 +427,51 @@ impl Catalog {
         &self.services
     }
 
-    /// Waar een dienst het geluid van iets heeft staan. Spotify vertelt dat alleen aan de speaker zelf.
-    pub fn address_of(&self, uri: &str) -> Option<String> {
+    /// De dienst in een adres van de speaker, en het nummer dat iets daar heeft.
+    fn origin(&self, uri: &str) -> Option<(&Arc<Service>, String)> {
         let (kind, rest) = uri.split_once(':')?;
         let (id, query) = rest.split_once('?')?;
-        if !kind.starts_with("x-sonos") || kind == "x-sonos-spotify" {
+        if !kind.starts_with("x-sonos") {
             return None;
         }
         let number: u32 = query.split('&').find_map(|f| f.strip_prefix("sid="))?.parse().ok()?;
-        let service = self.services.iter().find(|s| s.id == number).filter(|s| !s.needs_login())?;
+        let service = self.services.iter().find(|s| s.id == number)?;
         // Het einde hoort bij het adres voor de speaker, niet bij het nummer.
         let id = if kind == "x-sonos-http" { id.rsplit_once('.').map_or(id, |(id, _)| id) } else { id };
         let id = format!("x={}", id.replace('+', "%2B"));
-        let id = url::form_urlencoded::parse(id.as_bytes()).next()?.1.into_owned();
+        Some((service, url::form_urlencoded::parse(id.as_bytes()).next()?.1.into_owned()))
+    }
+
+    /// Maakt van een adres dat een speaker afspeelt iets om te bewaren, met de naam van waar het vandaan komt.
+    /// `None` als het niet te bewaren is, zoals het geluid van deze pc.
+    pub fn keepable(&self, uri: &str, title: &str) -> Option<(sonos::Item, String)> {
+        let item = |id: String, class: &str| sonos::Item {
+            id,
+            title: title.to_owned(),
+            class: class.to_owned(),
+            uri: uri.to_owned(),
+            ..sonos::Item::default()
+        };
+        if let Some(file) = uri.strip_prefix("x-file-cifs:") {
+            return Some((item(format!("S:{file}"), "object.item.audioItem.musicTrack"), "Muziekbibliotheek".into()));
+        }
+        if ["x-rincon-mp3radio:", "aac:", "hls-radio:"].iter().any(|p| uri.starts_with(p)) {
+            return Some((item("R:0/0/0".into(), "object.item.audioItem.audioBroadcast"), "Radiostream".into()));
+        }
+        let (service, id) = self.origin(uri)?;
+        let kind = match uri.split(':').next()? {
+            "x-sonosapi-stream" | "x-sonosapi-hls" => "stream",
+            "x-sonosapi-radio" => "program",
+            _ => "track",
+        };
+        let entry = Entry { id, title: title.to_owned(), kind: kind.into(), ..Entry::default() };
+        let item = sonos::Item { uri: uri.to_owned(), ..self.playable(service, &entry) };
+        Some((item, service.name.clone()))
+    }
+
+    /// Waar een dienst het geluid van iets heeft staan. Spotify vertelt dat alleen aan de speaker zelf.
+    pub fn address_of(&self, uri: &str) -> Option<String> {
+        let (service, id) = self.origin(uri).filter(|(s, _)| s.id != SPOTIFY && !s.needs_login())?;
         let nodes = self.call(service, "getMediaURI", &[("id", &id)]).ok()?;
         child(&nodes, "getMediaURIResult").map(str::to_owned)
     }
@@ -849,6 +883,47 @@ mod tests {
             device.queue_position(),
             device.shuffle()
         );
+    }
+
+    /// Zet twee proeffavorieten in het systeem van `SONOS` en haalt ze weer weg. Speelt niets af.
+    #[test]
+    #[ignore = "wijzigt even de favorieten van een echt systeem"]
+    fn adds_and_removes_favourites() {
+        let address = std::env::var("SONOS").expect("zet SONOS op het ip-adres van een speaker");
+        let device =
+            Renderer::from_location(&format!("http://{address}:1400/xml/device_description.xml").parse().unwrap())
+                .unwrap();
+        let catalog = Catalog::load(&device).unwrap();
+        let before = device.browse(FAVOURITES, 0).unwrap().0;
+        let mut results = Vec::new();
+        for uri in [
+            "x-rincon-mp3radio://https://example.com/sonorust-proef?a=1&b=2",
+            "x-sonosapi-stream:r%3a999999999?sid=268&flags=8232&sn=11",
+        ] {
+            let title = "SonoRust proef, mag weg";
+            let (item, from) = catalog.keepable(uri, title).unwrap();
+            let added = device.add_favourite(&item, &from);
+            let again = device.add_favourite(&item, &from);
+            let list = device.browse(FAVOURITES, 0).unwrap().0;
+            let new: Vec<_> = list.into_iter().filter(|f| f.title == title && !before.contains(f)).collect();
+            println!("{added:?} {again:?} {new:?}");
+            let removed: Vec<_> = new.iter().map(|f| device.remove_favourite(f)).collect();
+            results.push((
+                added.is_ok_and(|a| a),
+                again.is_ok_and(|a| !a),
+                new.len(),
+                removed.iter().all(Result::is_ok),
+            ));
+        }
+        let after = device.browse(FAVOURITES, 0).unwrap().0;
+        println!("voor {}, na {}", before.len(), after.len());
+        assert_eq!(after, before);
+        assert_eq!(results, [(true, true, 1, true); 2]);
+        // Wat er al staat wordt herkend, ook met een ander account in het adres.
+        if let Some(known) = before.iter().find(|f| f.uri.starts_with("x-sonosapi-stream:")) {
+            let (item, from) = catalog.keepable(&known.uri.replace("%3A", "%3a"), &known.title).unwrap();
+            assert!(!device.add_favourite(&item, &from).unwrap());
+        }
     }
 
     /// Leest alleen wat de speaker uit `SONOS` nu speelt, en wat zenders als bitrate geven.

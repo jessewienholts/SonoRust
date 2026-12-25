@@ -56,6 +56,10 @@ const ID_OPEN_FILE: i32 = 10_023;
 const ID_OPEN_ADDRESS: i32 = 10_024;
 const ID_NOW: i32 = 10_025;
 const ID_TELL_NOW: i32 = 10_026;
+const ID_KEEP: i32 = 10_027;
+const ID_KEEP_NOW: i32 = 10_028;
+const ID_PIN: i32 = 10_029;
+const ID_OPEN_SOURCE: i32 = 10_030;
 
 const PAUSED: &str = "Gepauzeerd.";
 const TICK_MS: i32 = 2_500;
@@ -66,6 +70,10 @@ const SETTLE: Duration = Duration::from_secs(4);
 
 const KEYS: &str = "Bronnen: Enter opent een map of speelt iets af. Backspace gaat terug. \
 Control+Enter speelt een hele map af. Control+Shift+Enter zet iets achteraan in de wachtrij. Wat je vaak gebruikt komt bovenaan.\n\n\
+Muziekdiensten vastzetten: Control+K zet een dienst vast bovenaan de bronnen, of haalt hem er weer uit. \
+Dat kan ook in Alle muziekdiensten. Delete haalt een dienst uit de bronnen. Zoeken in al je bronnen gebruikt dezelfde diensten.\n\n\
+Sonos-favorieten: Control+D zet wat je geselecteerd hebt bij je favorieten, Control+Shift+D wat er nu speelt. \
+Delete haalt in de map Sonos-favorieten een favoriet weg. Elke Sonos-app ziet dezelfde favorieten.\n\n\
 Radiostreams: Control+O opent een PLS- of M3U-bestand, Control+L een internetadres. Ze komen in de map Mijn radiostreams. Delete haalt een stream daar weg.\n\n\
 Wachtrij: Control+4 toont wat er klaarstaat op de gekozen speakers. Enter start een nummer, Delete haalt het weg.\n\n\
 Speakers: wat speelt wordt vanzelf gekozen, en speelt er niets, dan alle speakers. Spatie kiest een speaker of laat hem los. \
@@ -131,6 +139,13 @@ impl Level {
                 *row = format!("{}. {row}", index + 1);
             }
         }
+        if matches!(self.place, Place::Fixed) {
+            for (thing, row) in self.things.iter().zip(&mut rows) {
+                if pinned(thing) {
+                    *row += ", vastgezet";
+                }
+            }
+        }
         if self.has_more() {
             rows.push("Meer laden".into());
         }
@@ -153,13 +168,17 @@ fn home(catalog: Option<&Catalog>) -> Level {
     if !own::streams().is_empty() {
         things.push(Thing::Streams);
     }
-    // Wat vaak gebruikt is komt bovenaan; de rest houdt zijn volgorde.
-    things.sort_by_key(|t| Reverse(thing_key(t).map_or(0, |k| own::uses(&k))));
+    // Eerst wat is vastgezet, dan wat vaak gebruikt is; de rest houdt zijn volgorde.
+    things.sort_by_key(|t| Reverse((pinned(t), thing_key(t).map_or(0, |k| own::uses(&k)))));
     if catalog.is_some() {
         things.push(Thing::AllServices);
     }
     let total = things.len();
     Level::new("Bronnen".into(), Place::Fixed, things, total)
+}
+
+fn pinned(thing: &Thing) -> bool {
+    thing_key(thing).is_some_and(|key| own::pin(&key) == Some(true))
 }
 
 /// Waaronder het gebruik van een bron aan het begin wordt geteld.
@@ -412,11 +431,15 @@ fn menu_bar() -> MenuBar {
     item(&play, ID_NEXT, "Volgende", "Ctrl+N");
     item(&play, ID_PREVIOUS, "Vorige", "Ctrl+B");
     item(&play, ID_TELL_NOW, "Voorlezen wat er speelt", "Ctrl+T");
+    play.append(ID_OPEN_SOURCE, "Geselecteerde bron openen", "", ItemKind::Normal);
     item(&play, ID_PLAY_FOLDER, "Geselecteerde bron afspelen", "Ctrl+Enter");
     item(&play, ID_OPEN_FILE, "Radiobestand openen...", "Ctrl+O");
     item(&play, ID_OPEN_ADDRESS, "Adres van radiostream openen...", "Ctrl+L");
     item(&play, ID_ENQUEUE, "Toevoegen aan wachtrij", "Ctrl+Shift+Enter");
-    play.append(ID_REMOVE, "Verwijderen uit wachtrij of radiostreams", "", ItemKind::Normal);
+    item(&play, ID_PIN, "Bron vastzetten of losmaken", "Ctrl+K");
+    item(&play, ID_KEEP, "Selectie toevoegen aan Sonos-favorieten", "Ctrl+D");
+    item(&play, ID_KEEP_NOW, "Wat nu speelt toevoegen aan Sonos-favorieten", "Ctrl+Shift+D");
+    play.append(ID_REMOVE, "Verwijderen", "", ItemKind::Normal);
     item(&play, ID_SHUFFLE, "Shuffle aan of uit", "Ctrl+H");
     item(&play, ID_STREAM, "Stream starten of stoppen", "Ctrl+S");
     play.append(ID_LOG_OUT, "Uitloggen bij geselecteerde dienst", "", ItemKind::Normal);
@@ -638,6 +661,10 @@ impl Window {
             ID_QUEUE => self.open_queue(),
             ID_ENQUEUE => self.enqueue_selected(),
             ID_REMOVE => self.remove_selected(),
+            ID_OPEN_SOURCE => self.open_selected(),
+            ID_PIN => self.toggle_pin(),
+            ID_KEEP => self.keep_selected(),
+            ID_KEEP_NOW => self.keep_playing(),
             ID_OPEN_FILE => self.open_file(),
             ID_OPEN_ADDRESS => self.open_address(),
             ID_SHUFFLE => self.toggle_shuffle(),
@@ -917,6 +944,10 @@ impl Window {
                 }
                 if s.playing {
                     row += ", speelt";
+                }
+                if let Some(battery) = s.battery {
+                    let charging = if battery.charging { "aan het laden" } else { "niet aan het laden" };
+                    row += &format!(", batterij {} procent, {charging}", battery.percent);
                 }
                 if !mates.is_empty() {
                     row += &format!(", samen met {}", mates.join(" en "));
@@ -1589,6 +1620,21 @@ impl Window {
     }
 
     fn remove_selected(&self) {
+        let in_favourites = matches!(
+            self.state.borrow().levels.last().map(|l| &l.place),
+            Some(Place::Sonos(id)) if id == FAVOURITES
+        );
+        if in_favourites {
+            self.remove_favourite();
+            return;
+        }
+        if self.state.borrow().levels.len() == 1 {
+            match self.selected_thing() {
+                Some(Some(Thing::Service(service))) => self.hide_service(&service),
+                _ => self.say("Alleen een muziekdienst kun je uit de bronnen halen."),
+            }
+            return;
+        }
         let in_streams = matches!(self.state.borrow().levels.last().map(|l| &l.place), Some(Place::Streams));
         let (true, Some(Some(Thing::Sonos(item)))) = (in_streams, self.selected_thing()) else {
             self.remove_queued();
@@ -1601,6 +1647,206 @@ impl Window {
         }
         self.show_level();
         self.say(&format!("{} verwijderd.", item.title));
+    }
+
+    // Vastzetten
+
+    fn toggle_pin(&self) {
+        let at_home = self.state.borrow().levels.len() == 1;
+        let thing = self.selected_thing().flatten();
+        let (key, name) = match &thing {
+            Some(thing @ (Thing::Service(service) | Thing::In(service, _))) => (thing_key(thing), service.name.clone()),
+            Some(thing @ Thing::Sonos(item)) if at_home => (thing_key(thing), item.title.clone()),
+            Some(thing @ Thing::Streams) => (thing_key(thing), "Mijn radiostreams".to_owned()),
+            _ => (None, String::new()),
+        };
+        let Some(key) = key else {
+            self.say("Vastzetten kan met een muziekdienst of een bron uit het begin van de lijst.");
+            return;
+        };
+        if own::pin(&key) != Some(true) {
+            own::set_pin(&key, Some(true));
+            self.show_pins();
+            self.say(&format!("{name} vastgezet bovenaan de bronnen."));
+        } else if let Some(Thing::Service(service) | Thing::In(service, _)) = &thing {
+            self.hide_service(service);
+        } else {
+            // De vaste bronnen van Sonos blijven altijd in de lijst.
+            own::set_pin(&key, None);
+            self.show_pins();
+            self.say(&format!("{name} losgemaakt."));
+        }
+    }
+
+    fn hide_service(&self, service: &Service) {
+        own::set_pin(&service.key(), Some(false));
+        self.show_pins();
+        self.say(&format!("{} uit de bronnen gehaald. Je vindt hem terug in Alle muziekdiensten.", service.name));
+    }
+
+    fn show_pins(&self) {
+        self.refresh_home();
+        // In Alle muziekdiensten staat er ook bij wat vast staat.
+        if self.state.borrow().levels.len() > 1 {
+            self.show_level();
+        }
+    }
+
+    // Sonos-favorieten
+
+    fn keep_selected(&self) {
+        const REFUSED: &str = "Dit kan geen favoriet worden. Kies een zender, nummer, album of afspeellijst.";
+        let Some(catalog) = self.catalog() else {
+            return;
+        };
+        let found = match self.selected_thing() {
+            Some(Some(Thing::Sonos(item))) if item.id.starts_with("FV:2/") => {
+                self.say(&format!("{} staat al bij je favorieten.", item.title));
+                return;
+            }
+            Some(Some(Thing::In(service, entry))) if entry.can_play => {
+                Some((catalog.playable(&service, &entry), service.name.clone()))
+            }
+            // Een nummer in de wachtrij heeft alleen daar een plek, dus dat krijgt zijn eigen beschrijving.
+            Some(Some(Thing::Queued(item))) => catalog.keepable(&item.uri, &item.title),
+            Some(Some(Thing::Sonos(item))) if item.can_play() => {
+                let from = if item.id.starts_with("R:") {
+                    "Radiostream"
+                } else if item.id.starts_with(PLAYLISTS) {
+                    "Sonos-afspeellijst"
+                } else {
+                    "Muziekbibliotheek"
+                };
+                Some((item, from.to_owned()))
+            }
+            _ => None,
+        };
+        match found {
+            Some((item, from)) => self.keep(move || Ok((item, from))),
+            None => self.say(REFUSED),
+        }
+    }
+
+    fn keep_playing(&self) {
+        let Some(catalog) = self.catalog() else {
+            return;
+        };
+        let playing = self.playing_now();
+        let now = match playing.as_slice() {
+            [] => {
+                self.say("Er speelt niets op de gekozen speakers.");
+                return;
+            }
+            [(_, now)] => now.clone(),
+            _ => {
+                self.say("Er speelt meer dan een ding. Kies bij Speakers alleen de speaker waar het om gaat.");
+                return;
+            }
+        };
+        self.keep(move || {
+            // Bij radio de zender, en anders het nummer dat nu klinkt.
+            let (uri, title) = if now.radio {
+                (&now.source.asked, if now.station.is_empty() { &now.title } else { &now.station })
+            } else {
+                (&now.source.track, &now.title)
+            };
+            let title = if title.is_empty() { "Zonder titel" } else { title };
+            catalog.keepable(uri, title).ok_or_else(|| "wat er nu speelt kan geen favoriet worden".to_owned())
+        });
+    }
+
+    /// Zet iets bij de favorieten, waar elke Sonos-app het ziet.
+    fn keep(&self, what: impl FnOnce() -> Result<(Item, String), String> + Send + 'static) {
+        let Some(device) = self.any_speaker() else {
+            return;
+        };
+        if !self.begin() {
+            return;
+        }
+        background(
+            move || {
+                let (item, from) = what()?;
+                let added = device.add_favourite(&item, &from).map_err(|e| explain(&e))?;
+                Ok((item.title, added, device.browse(FAVOURITES, 0).ok()))
+            },
+            |w, result: Result<_, String>| {
+                w.done();
+                match result {
+                    Ok((title, added, list)) => {
+                        w.refresh_favourites(list);
+                        w.say(&if added {
+                            format!("{title} toegevoegd aan je Sonos-favorieten.")
+                        } else {
+                            format!("{title} staat al bij je favorieten.")
+                        });
+                    }
+                    Err(why) => w.say(&format!("Toevoegen aan favorieten lukte niet: {why}.")),
+                }
+            },
+        );
+    }
+
+    fn remove_favourite(&self) {
+        // Rechtstreeks uit de lijst: een favoriete map van een dienst wordt anders als die map gezien.
+        let item = self.sources.get_selection().and_then(|index| {
+            match self.state.borrow().levels.last()?.things.get(index as usize)? {
+                Thing::Sonos(item) => Some(item.clone()),
+                _ => None,
+            }
+        });
+        let (Some(item), Some(device)) = (item, self.any_speaker()) else {
+            return;
+        };
+        let question =
+            format!("Wil je {} uit je Sonos-favorieten verwijderen? Dat geldt ook voor de Sonos-app.", item.title);
+        let answer = MessageDialog::builder(&self.frame, &question, "Favoriet verwijderen")
+            .with_style(MessageDialogStyle::YesNo | MessageDialogStyle::IconQuestion)
+            .build()
+            .show_modal();
+        if answer != ID_YES || !self.begin() {
+            return;
+        }
+        background(
+            move || {
+                device.remove_favourite(&item).map_err(|e| explain(&e))?;
+                Ok((item.title, device.browse(FAVOURITES, 0).ok()))
+            },
+            |w, result: Result<_, String>| {
+                w.done();
+                match result {
+                    Ok((title, list)) => {
+                        w.refresh_favourites(list);
+                        w.say(&format!("{title} verwijderd uit je favorieten."));
+                    }
+                    Err(why) => w.say(&format!("Verwijderen lukte niet: {why}.")),
+                }
+            },
+        );
+    }
+
+    /// Werkt de map met favorieten bij als die open is, met behoud van de plek in de lijst.
+    fn refresh_favourites(&self, list: Option<(Vec<Item>, usize)>) {
+        let Some((items, total)) = list else {
+            return;
+        };
+        let on_top = {
+            let mut state = self.state.borrow_mut();
+            let last = state.levels.len() - 1;
+            let place = state.levels.iter().position(|l| matches!(&l.place, Place::Sonos(id) if id == FAVOURITES));
+            let Some(place) = place else {
+                return;
+            };
+            let level = &mut state.levels[place];
+            level.things = items.into_iter().map(Thing::Sonos).collect();
+            level.total = total;
+            if place == last {
+                level.selected = self.sources.get_selection().unwrap_or(0);
+            }
+            place == last
+        };
+        if on_top {
+            self.show_level();
+        }
     }
 
     // Inloggen
@@ -1869,7 +2115,9 @@ impl Window {
     fn remove_queued(&self) {
         let (Some(Some(Thing::Queued(item))), Some((lead, number))) = (self.selected_thing(), self.queue_place())
         else {
-            self.say("Hier valt niets te verwijderen. Dat kan in de wachtrij en in Mijn radiostreams.");
+            self.say(
+                "Hier valt niets te verwijderen. Dat kan in de wachtrij, in Mijn radiostreams en in Sonos-favorieten.",
+            );
             return;
         };
         if !self.begin() {

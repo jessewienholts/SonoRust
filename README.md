@@ -10,9 +10,12 @@ Start `SonoRust.exe`. Druk op F1 voor de sneltoetsen.
   niet. Spotify geeft hem niet door.
 - Speakers die spelen worden vanzelf gekozen. Speelt er niets, dan zijn alle speakers gekozen. Kies je zelf, dan blijft
   die keuze staan tot je op F5 drukt.
+- Sonos-favorieten toevoegen en verwijderen. Ze staan in je Sonos-systeem, dus elke Sonos-app ziet ze.
+- Bij speakers met een batterij, zoals de Roam, het batterijpercentage en of ze aan het laden zijn.
 - Bronnen openen en afspelen: Sonos-favorieten, afspeellijsten, muziekbibliotheek en radiozenders.
 - Muziekdiensten openen, doorzoeken en afspelen, zoals Sonos Radio, TuneIn en Spotify. Bij diensten
   met een account log je een keer in via je browser.
+- Muziekdiensten vastzetten bovenaan de bronnen of eruit halen, met Control+K.
 - Veelgebruikte bronnen bovenaan. Wat je opent telt mee, en een dienst die je een keer hebt geopend blijft
   in de lijst staan.
 - PLS- en M3U-bestanden en adressen van radiostreams openen en bewaren in Mijn radiostreams.

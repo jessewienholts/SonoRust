@@ -26,11 +26,29 @@ pub const QUEUE: &str = "Q:0";
 /// What an error says when the queue isn't what it was when it was listed.
 pub const QUEUE_CHANGED: &str = "the queue has changed";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Member {
     pub uuid: String,
     pub name: String,
+    /// Only on speakers that have one.
+    pub battery: Option<Battery>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
+}
+
+/// Reads something like `RawBattPct:70,BattPct:76,BattChg:NOT_CHARGING,BattTmp:34`.
+fn parse_battery(info: &str) -> Option<Battery> {
+    let field = |name: &str| info.split(',').find_map(|f| f.trim().strip_prefix(name)?.strip_prefix(':'));
+    let percent = field("BattPct")?.parse::<u8>().ok().filter(|&p| p <= 100)?;
+    Some(Battery { percent, charging: field("BattChg") == Some("CHARGING") })
+}
+
+/// What an error says when a favourite isn't what it was when it was listed.
+pub const FAVOURITE_CHANGED: &str = "the favourites have changed";
 
 /// Speakers that play the same thing in step.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,7 +184,8 @@ fn parse_groups(xml: &str) -> Result<Vec<Group>> {
             "ZoneGroup" => groups.push(Group { coordinator: take("Coordinator"), members: Vec::new() }),
             "ZoneGroupMember" if take("Invisible") != "1" => {
                 if let Some(group) = groups.last_mut() {
-                    group.members.push(Member { uuid: take("UUID"), name: take("ZoneName") });
+                    let battery = parse_battery(&take("MoreInfo"));
+                    group.members.push(Member { uuid: take("UUID"), name: take("ZoneName"), battery });
                 }
             }
             _ => {}
@@ -200,6 +219,34 @@ fn parse_items(didl: &str) -> Result<Vec<Item>> {
         }
     }
     Ok(items)
+}
+
+/// The document that adds `item` to the favourites, laid out as the Sonos app does. `from` says where it's from.
+fn favourite(item: &Item, from: &str) -> String {
+    let scheme = item.uri.split(':').next().unwrap_or_default();
+    format!(
+        "<DIDL-Lite xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
+         xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" \
+         xmlns:r=\"urn:schemas-rinconnetworks-com:metadata-1-0/\" \
+         xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\">\
+         <item id=\"\" parentID=\"{FAVOURITES}\" restricted=\"false\"><dc:title>{}</dc:title>\
+         <upnp:class>object.itemobject.item.sonos-favorite</upnp:class>\
+         <res protocolInfo=\"{}:*:*:*\">{}</res><r:type>instantPlay</r:type>\
+         <r:description>{}</r:description><r:resMD>{}</r:resMD></item></DIDL-Lite>",
+        escape(&item.title),
+        escape(scheme),
+        escape(&item.uri),
+        escape(from),
+        escape(&describe(item))
+    )
+}
+
+/// Whether two addresses play the same. What follows the question mark only says through which account.
+fn same_source(a: &str, b: &str) -> bool {
+    let plain = |uri: &str| uri.split('?').next().unwrap_or_default().to_lowercase();
+    let service = |uri: &str| uri.split(['?', '&']).find(|f| f.starts_with("sid=")).map(str::to_owned);
+    // Only a service's own addresses have such a tail; a web address may need all of it.
+    if service(a).is_some() { plain(a) == plain(b) && service(a) == service(b) } else { a == b }
 }
 
 /// The least description Sonos accepts for something in its own library.
@@ -307,6 +354,29 @@ impl Renderer {
         let items = parse_items(answer.get("Result").map_or("", String::as_str))?;
         let total = answer.get("TotalMatches").and_then(|t| t.parse().ok()).unwrap_or(items.len());
         Ok((items, total))
+    }
+
+    /// Adds something to the favourites, which every Sonos app shows. `false` if it was there already.
+    pub fn add_favourite(&self, item: &Item, from: &str) -> Result<bool> {
+        if !item.can_play() {
+            return Err(Error::Invalid("there is nothing to play in it".into()));
+        }
+        if self.browse(FAVOURITES, 0)?.0.iter().any(|f| same_source(&item.uri, &f.uri)) {
+            return Ok(false);
+        }
+        let args = [("ContainerID", FAVOURITES.to_owned()), ("Elements", favourite(item, from))];
+        self.send(&self.service_at(CONTENT.0, CONTENT.1)?, "CreateObject", "", &args)?;
+        Ok(true)
+    }
+
+    /// Removes a favourite, if it is still the one it was when it was listed.
+    pub fn remove_favourite(&self, item: &Item) -> Result<()> {
+        let now = self.browse(FAVOURITES, 0)?.0;
+        if !now.iter().any(|f| f.id == item.id && f.title == item.title && f.uri == item.uri) {
+            return Err(Error::Invalid(FAVOURITE_CHANGED.into()));
+        }
+        let args = [("ObjectID", item.id.clone())];
+        self.send(&self.service_at(CONTENT.0, CONTENT.1)?, "DestroyObject", "", &args).map(drop)
     }
 
     /// The first artists, albums and tracks in the music library that match `text`.
@@ -567,6 +637,44 @@ mod tests {
         assert_eq!(items[1].id, "FV:2/1");
         assert_eq!(items[1].metadata, "<DIDL-Lite/>");
         assert!(items[1].is_stream());
+    }
+
+    #[test]
+    fn a_favourite_reads_back_as_it_was() {
+        let item = Item {
+            id: "R:0/0/0".into(),
+            title: "Rock & <Roll>".into(),
+            uri: "x-rincon-mp3radio://http://a.nl/x?a=1&b=2".into(),
+            class: "object.item.audioItem.audioBroadcast".into(),
+            ..Item::default()
+        };
+        let found = parse_items(&favourite(&item, "Eigen")).unwrap().remove(0);
+        assert_eq!((&found.title, &found.uri), (&item.title, &item.uri));
+        assert_eq!(found.metadata, describe(&item));
+    }
+
+    #[test]
+    fn knows_the_same_source_through_another_account() {
+        let uri = "x-sonosapi-stream:r%3A400803?sid=268&flags=8292&sn=11";
+        assert!(same_source(uri, "x-sonosapi-stream:r%3a400803?sid=268&flags=8232&sn=0"));
+        assert!(!same_source(uri, "x-sonosapi-stream:r%3a400803?sid=254&flags=8232"));
+        assert!(!same_source("x-rincon-mp3radio://http://a.nl/x?s=1", "x-rincon-mp3radio://http://a.nl/x?s=2"));
+    }
+
+    #[test]
+    fn reads_the_battery() {
+        let battery = parse_battery("RawBattPct:70,BattPct:76,BattChg:NOT_CHARGING,BattTmp:34");
+        assert_eq!(battery, Some(Battery { percent: 76, charging: false }));
+        let battery = parse_battery("BattPct:5,BattChg:CHARGING");
+        assert_eq!(battery, Some(Battery { percent: 5, charging: true }));
+        assert_eq!(parse_battery(""), None);
+        assert_eq!(parse_battery("TargetRoomName:Keuken"), None);
+        let xml = "<ZoneGroups><ZoneGroup Coordinator=\"A\"><ZoneGroupMember UUID=\"A\" ZoneName=\"Roam\" \
+                   MoreInfo=\"BattPct:50,BattChg:CHARGING\"/><ZoneGroupMember UUID=\"B\" ZoneName=\"Keuken\" \
+                   MoreInfo=\"\"/></ZoneGroup></ZoneGroups>";
+        let members = parse_groups(xml).unwrap().remove(0).members;
+        assert_eq!(members[0].battery, Some(Battery { percent: 50, charging: true }));
+        assert_eq!(members[1].battery, None);
     }
 
     #[test]

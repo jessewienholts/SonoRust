@@ -42,6 +42,8 @@ impl Stream {
 struct Own {
     uses: BTreeMap<String, u64>,
     streams: Vec<Stream>,
+    /// Wat de gebruiker in de bronnenlijst heeft vastgezet (`true`) of eruit heeft gehaald (`false`).
+    pins: BTreeMap<String, bool>,
 }
 
 fn file() -> Option<PathBuf> {
@@ -65,12 +67,15 @@ fn parse(text: &str) -> Option<Own> {
     let streams = streams
         .filter_map(|s| Some(Stream { title: s["naam"].as_str()?.into(), url: s["adres"].as_str()?.into() }))
         .collect();
-    Some(Own { uses, streams })
+    // Bestanden van oudere versies hebben dit nog niet.
+    let pins = saved["vast"].as_object().into_iter().flatten();
+    let pins = pins.filter_map(|(k, v)| Some((k.clone(), v.as_bool()?))).collect();
+    Some(Own { uses, streams, pins })
 }
 
 fn write(own: &Own) -> String {
     let streams: Vec<Value> = own.streams.iter().map(|s| json!({"naam": s.title, "adres": s.url})).collect();
-    json!({"gebruik": own.uses, "streams": streams}).to_string()
+    json!({"gebruik": own.uses, "streams": streams, "vast": own.pins}).to_string()
 }
 
 fn save(own: &Own) {
@@ -93,6 +98,20 @@ pub fn uses(key: &str) -> u64 {
 pub fn count_use(key: &str) {
     let mut own = own();
     *own.uses.entry(key.to_owned()).or_insert(0) += 1;
+    save(&own);
+}
+
+/// Of iets is vastgezet (`true`), weggehaald (`false`), of geen van beide.
+pub fn pin(key: &str) -> Option<bool> {
+    own().pins.get(key).copied()
+}
+
+pub fn set_pin(key: &str, pin: Option<bool>) {
+    let mut own = own();
+    match pin {
+        Some(pin) => own.pins.insert(key.to_owned(), pin),
+        None => own.pins.remove(key),
+    };
     save(&own);
 }
 
@@ -236,8 +255,11 @@ mod tests {
         let own = Own {
             uses: BTreeMap::from([("dienst:9".into(), 3)]),
             streams: vec![Stream { title: "É".into(), url: "http://a".into() }],
+            pins: BTreeMap::from([("dienst:9".into(), true), ("dienst:2".into(), false)]),
         };
         assert_eq!(parse(&write(&own)), Some(own));
+        let older = parse(r#"{"gebruik":{"FV:2":4},"streams":[]}"#).unwrap();
+        assert_eq!((older.uses.len(), older.pins.len()), (1, 0));
     }
 
     #[test]

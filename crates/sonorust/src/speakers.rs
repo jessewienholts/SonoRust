@@ -5,7 +5,7 @@ use std::{collections::HashSet, time::Duration};
 
 use airtandem_upnp::{
     Error, Renderer, TransportState, discover,
-    sonos::{Group, QUEUE_CHANGED},
+    sonos::{Battery, FAVOURITE_CHANGED, Group, QUEUE_CHANGED},
 };
 
 use crate::now::Now;
@@ -19,6 +19,8 @@ pub struct Speaker {
     pub coordinator: String,
     /// Wat er speelt, alleen bij de leider van een groep die speelt.
     pub now: Option<Now>,
+    /// Alleen bij speakers met een batterij.
+    pub battery: Option<Battery>,
 }
 
 impl Speaker {
@@ -35,6 +37,9 @@ pub fn explain(error: &Error) -> String {
         Error::Rejected(code, _) => format!("de speaker weigerde de opdracht, foutcode {code}"),
         Error::Invalid(why) if why.as_str() == QUEUE_CHANGED => {
             "de wachtrij is intussen veranderd, open hem opnieuw met Control+4".into()
+        }
+        Error::Invalid(why) if why.as_str() == FAVOURITE_CHANGED => {
+            "je favorieten zijn intussen veranderd, open de map opnieuw".into()
         }
         Error::Invalid(_) => "de speaker gaf een onverwacht antwoord".into(),
         Error::NotLocal => "dat adres hoort niet bij je eigen netwerk".into(),
@@ -53,7 +58,9 @@ pub fn read(devices: Vec<Renderer>) -> Vec<Speaker> {
         .into_iter()
         .map(|device| {
             let coordinator = leader(&groups, device.uuid());
-            Speaker { volume: device.volume(), playing: false, coordinator, now: None, device }
+            let mut members = groups.iter().flat_map(|g| &g.members);
+            let battery = members.find(|m| m.uuid == device.uuid()).and_then(|m| m.battery);
+            Speaker { volume: device.volume(), playing: false, coordinator, now: None, battery, device }
         })
         .collect();
     // Alleen de leider van een groep weet of er iets speelt.
@@ -153,7 +160,7 @@ mod tests {
     use super::*;
 
     fn group(ids: &[&str]) -> Group {
-        let members = ids.iter().map(|id| Member { uuid: (*id).into(), name: (*id).into() }).collect();
+        let members = ids.iter().map(|id| Member { uuid: (*id).into(), name: (*id).into(), battery: None }).collect();
         Group { coordinator: ids[0].into(), members }
     }
 
