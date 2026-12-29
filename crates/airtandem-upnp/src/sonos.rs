@@ -2,6 +2,8 @@
 //!
 //! Added for SonoRust; not part of AirTandem.
 
+mod settings;
+
 use std::collections::HashMap;
 
 use quick_xml::{Reader, events::Event};
@@ -11,9 +13,14 @@ use crate::{
     xml::{elements, escape},
 };
 
+pub use settings::{Input, Setting};
+
 const CONTENT: (&str, &str) =
     ("urn:schemas-upnp-org:service:ContentDirectory:1", "/MediaServer/ContentDirectory/Control");
 const TOPOLOGY: (&str, &str) = ("urn:schemas-upnp-org:service:ZoneGroupTopology:1", "/ZoneGroupTopology/Control");
+const DEVICE: (&str, &str) = ("urn:schemas-upnp-org:service:DeviceProperties:1", "/DeviceProperties/Control");
+const RENDERING: (&str, &str) =
+    ("urn:schemas-upnp-org:service:RenderingControl:1", "/MediaRenderer/RenderingControl/Control");
 const PAGE: usize = 100;
 
 /// The places browsing starts from, by object id.
@@ -30,6 +37,8 @@ pub const QUEUE_CHANGED: &str = "the queue has changed";
 pub struct Member {
     pub uuid: String,
     pub name: String,
+    /// Where its description is.
+    pub location: String,
     /// Only on speakers that have one.
     pub battery: Option<Battery>,
 }
@@ -56,6 +65,16 @@ pub struct Group {
     /// The speaker that takes playback commands for the group.
     pub coordinator: String,
     pub members: Vec<Member>,
+}
+
+/// Every speaker a Sonos system knows of.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct System {
+    pub groups: Vec<Group>,
+    /// Speakers that are part of another, such as the second of a stereo pair.
+    pub hidden: Vec<String>,
+    /// Speakers that were there, but have been switched off or lost.
+    pub vanished: Vec<String>,
 }
 
 /// Something in a source: a folder to open, or something to play.
@@ -176,23 +195,26 @@ pub fn tags(xml: &str) -> Result<Vec<(String, HashMap<String, String>)>> {
     }
 }
 
-fn parse_groups(xml: &str) -> Result<Vec<Group>> {
-    let mut groups: Vec<Group> = Vec::new();
+fn parse_system(xml: &str) -> Result<System> {
+    let mut system = System::default();
     for (name, mut attributes) in tags(xml)? {
         let mut take = |key: &str| attributes.remove(key).unwrap_or_default();
         match name.as_str() {
-            "ZoneGroup" => groups.push(Group { coordinator: take("Coordinator"), members: Vec::new() }),
+            "ZoneGroup" => system.groups.push(Group { coordinator: take("Coordinator"), members: Vec::new() }),
             "ZoneGroupMember" if take("Invisible") != "1" => {
-                if let Some(group) = groups.last_mut() {
+                if let Some(group) = system.groups.last_mut() {
                     let battery = parse_battery(&take("MoreInfo"));
-                    group.members.push(Member { uuid: take("UUID"), name: take("ZoneName"), battery });
+                    let (uuid, name, location) = (take("UUID"), take("ZoneName"), take("Location"));
+                    group.members.push(Member { uuid, name, location, battery });
                 }
             }
+            "ZoneGroupMember" | "Satellite" => system.hidden.push(take("UUID")),
+            "Device" => system.vanished.push(take("UUID")),
             _ => {}
         }
     }
-    groups.retain(|g| !g.members.is_empty());
-    Ok(groups)
+    system.groups.retain(|g| !g.members.is_empty());
+    Ok(system)
 }
 
 fn parse_items(didl: &str) -> Result<Vec<Item>> {
@@ -272,8 +294,20 @@ fn describe(item: &Item) -> String {
 impl Renderer {
     /// How the speakers in this one's system are grouped now.
     pub fn groups(&self) -> Result<Vec<Group>> {
+        Ok(self.system()?.groups)
+    }
+
+    /// Every speaker in this one's system.
+    pub fn system(&self) -> Result<System> {
         let answer = self.send(&self.service_at(TOPOLOGY.0, TOPOLOGY.1)?, "GetZoneGroupState", "", &[])?;
-        parse_groups(answer.get("ZoneGroupState").map_or("", String::as_str))
+        parse_system(answer.get("ZoneGroupState").map_or("", String::as_str))
+    }
+
+    /// Whether the volume is fixed, for an amplifier behind it to change. Such a speaker says it's at 100.
+    pub fn has_fixed_volume(&self) -> Result<bool> {
+        let service = self.service_at(RENDERING.0, RENDERING.1)?;
+        let answer = self.send(&service, "GetOutputFixed", "<InstanceID>0</InstanceID>", &[])?;
+        Ok(answer.get("CurrentFixed").is_some_and(|v| v.trim() == "1"))
     }
 
     /// Every music service Sonos knows, as the document the speaker keeps.
@@ -516,86 +550,6 @@ fn with_shuffle(mode: &str, on: bool) -> &'static str {
     }
 }
 
-/// Settings of one speaker. On and off are 1 and 0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Setting {
-    /// From -10 to 10.
-    Bass,
-    /// From -10 to 10.
-    Treble,
-    Loudness,
-    /// Soundbars only.
-    NightMode,
-    /// Soundbars only.
-    SpeechEnhancement,
-    StatusLight,
-    ButtonLock,
-}
-
-impl Setting {
-    pub const ALL: [Self; 7] = [
-        Self::Bass,
-        Self::Treble,
-        Self::Loudness,
-        Self::NightMode,
-        Self::SpeechEnhancement,
-        Self::StatusLight,
-        Self::ButtonLock,
-    ];
-}
-
-const DEVICE: (&str, &str) = ("urn:schemas-upnp-org:service:DeviceProperties:1", "/DeviceProperties/Control");
-const RENDERING: (&str, &str) =
-    ("urn:schemas-upnp-org:service:RenderingControl:1", "/MediaRenderer/RenderingControl/Control");
-
-impl Renderer {
-    /// A setting as it is now, or an error if this speaker doesn't have it.
-    pub fn setting(&self, setting: Setting) -> Result<i32> {
-        let zero = "<InstanceID>0</InstanceID>";
-        let (place, action, instance, args, field) = match setting {
-            Setting::Bass => (RENDERING, "GetBass", zero, vec![], "CurrentBass"),
-            Setting::Treble => (RENDERING, "GetTreble", zero, vec![], "CurrentTreble"),
-            Setting::Loudness => (RENDERING, "GetLoudness", zero, vec![("Channel", "Master")], "CurrentLoudness"),
-            Setting::NightMode => (RENDERING, "GetEQ", zero, vec![("EQType", "NightMode")], "CurrentValue"),
-            Setting::SpeechEnhancement => (RENDERING, "GetEQ", zero, vec![("EQType", "DialogLevel")], "CurrentValue"),
-            Setting::StatusLight => (DEVICE, "GetLEDState", "", vec![], "CurrentLEDState"),
-            Setting::ButtonLock => (DEVICE, "GetButtonLockState", "", vec![], "CurrentButtonLockState"),
-        };
-        let args: Vec<(&str, String)> = args.into_iter().map(|(name, value)| (name, value.to_owned())).collect();
-        let answer = self.send(&self.service_at(place.0, place.1)?, action, instance, &args)?;
-        match answer.get(field).map(|v| v.trim()) {
-            Some("On") => Ok(1),
-            Some("Off") => Ok(0),
-            Some(value) => value.parse().map_err(|_| Error::Invalid("an odd setting".into())),
-            None => Err(Error::Invalid("it didn't give the setting".into())),
-        }
-    }
-
-    pub fn change_setting(&self, setting: Setting, value: i32) -> Result<()> {
-        let zero = "<InstanceID>0</InstanceID>";
-        let state = if value == 0 { "Off" } else { "On" };
-        let number = value.to_string();
-        let (place, action, instance, args) = match setting {
-            Setting::Bass => (RENDERING, "SetBass", zero, vec![("DesiredBass", number)]),
-            Setting::Treble => (RENDERING, "SetTreble", zero, vec![("DesiredTreble", number)]),
-            Setting::Loudness => {
-                (RENDERING, "SetLoudness", zero, vec![("Channel", "Master".to_owned()), ("DesiredLoudness", number)])
-            }
-            Setting::NightMode => {
-                (RENDERING, "SetEQ", zero, vec![("EQType", "NightMode".to_owned()), ("DesiredValue", number)])
-            }
-            Setting::SpeechEnhancement => {
-                (RENDERING, "SetEQ", zero, vec![("EQType", "DialogLevel".to_owned()), ("DesiredValue", number)])
-            }
-            Setting::StatusLight => (DEVICE, "SetLEDState", "", vec![("DesiredLEDState", state.to_owned())]),
-            Setting::ButtonLock => {
-                (DEVICE, "SetButtonLockState", "", vec![("DesiredButtonLockState", state.to_owned())])
-            }
-        };
-        self.send(&self.service_at(place.0, place.1)?, action, instance, &args).map(drop)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,12 +566,18 @@ mod tests {
 
     #[test]
     fn reads_groups_without_hidden_speakers() {
-        let groups = parse_groups(
+        let system = parse_system(
             r#"<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="A" ID="A:1">
-            <ZoneGroupMember UUID="A" ZoneName="Eten &amp; drinken"/><ZoneGroupMember UUID="B" ZoneName="Bed" Invisible="1"/>
-            <ZoneGroupMember UUID="C" ZoneName="Keuken"/></ZoneGroup></ZoneGroups></ZoneGroupState>"#,
+            <ZoneGroupMember UUID="A" ZoneName="Eten &amp; drinken" Location="http://10.0.0.1:1400/xml/x.xml">
+            <Satellite UUID="S" ZoneName="Sub" Invisible="1"/></ZoneGroupMember>
+            <ZoneGroupMember UUID="B" ZoneName="Bed" Invisible="1"/>
+            <ZoneGroupMember UUID="C" ZoneName="Keuken"/></ZoneGroup></ZoneGroups>
+            <VanishedDevices><Device UUID="D" ZoneName="Bad" Reason="powered off"/></VanishedDevices></ZoneGroupState>"#,
         )
         .unwrap();
+        assert_eq!((system.hidden, system.vanished), (vec!["S".to_owned(), "B".to_owned()], vec!["D".to_owned()]));
+        let groups = system.groups;
+        assert_eq!(groups[0].members[0].location, "http://10.0.0.1:1400/xml/x.xml");
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].coordinator, "A");
         let names: Vec<_> = groups[0].members.iter().map(|m| m.name.as_str()).collect();
@@ -672,7 +632,7 @@ mod tests {
         let xml = "<ZoneGroups><ZoneGroup Coordinator=\"A\"><ZoneGroupMember UUID=\"A\" ZoneName=\"Roam\" \
                    MoreInfo=\"BattPct:50,BattChg:CHARGING\"/><ZoneGroupMember UUID=\"B\" ZoneName=\"Keuken\" \
                    MoreInfo=\"\"/></ZoneGroup></ZoneGroups>";
-        let members = parse_groups(xml).unwrap().remove(0).members;
+        let members = parse_system(xml).unwrap().groups.remove(0).members;
         assert_eq!(members[0].battery, Some(Battery { percent: 50, charging: true }));
         assert_eq!(members[1].battery, None);
     }

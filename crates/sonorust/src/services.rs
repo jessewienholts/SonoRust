@@ -994,7 +994,10 @@ mod tests {
         let before = group(device.uuid());
         assert_ne!(before.coordinator, device.uuid(), "leidt nu zelf een groep, dus niet getest");
         let volume = device.volume().expect("volume onbekend");
-        let sound = [Setting::Bass, Setting::Treble, Setting::Loudness].map(|s| (s, device.setting(s).unwrap()));
+        let setting = |wanted: Setting| {
+            device.settings().unwrap().into_iter().find(|(s, _)| *s == wanted).map(|(_, value)| value).unwrap()
+        };
+        let sound = [Setting::Bass, Setting::Treble, Setting::Loudness].map(|s| (s, setting(s)));
         println!("vooraf: groep van {}, volume {volume}, {sound:?}", before.members.len());
         device.leave_group().unwrap();
         wait(3);
@@ -1060,10 +1063,10 @@ mod tests {
                 println!("verwijder 1: {:?}, nog {}", device.remove_from_queue(1, &queue[0].uri), list().len());
                 println!("pauze: {:?}", device.pause());
             }
-            for (setting, value) in sound {
-                let other = if setting == Setting::Loudness { 1 - value } else { value + 1 };
-                device.change_setting(setting, other).map_err(text)?;
-                println!("{setting:?} {value} -> {:?}", device.setting(setting));
+            for (which, value) in sound {
+                let other = if which == Setting::Loudness { 1 - value } else { value + 1 };
+                device.change_setting(which, other).map_err(text)?;
+                println!("{which:?} {value} -> {:?}", setting(which));
             }
             println!("groepsvolume +2: {:?}", device.change_group_volume(2, true));
             println!("groepsvolume -2: {:?}", device.change_group_volume(-2, false));
@@ -1082,7 +1085,7 @@ mod tests {
         println!("terug volume: {:?}", device.set_volume(volume));
         println!("terug in groep: {:?}", device.join(&before.coordinator));
         wait(3);
-        let sound_after = sound.map(|(s, _)| (s, device.setting(s).unwrap()));
+        let sound_after = sound.map(|(s, _)| (s, setting(s)));
         println!(
             "na: zelfde groep {}, volume {:?}, geluid gelijk {}, wachtrij {:?}",
             group(device.uuid()).coordinator == before.coordinator,
