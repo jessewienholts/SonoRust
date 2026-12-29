@@ -21,6 +21,7 @@ pub struct Speaker {
     pub volume: Option<u8>,
     /// Of het volume vaststaat, omdat een versterker erachter het regelt.
     pub fixed: bool,
+    pub muted: bool,
     pub playing: bool,
     /// De speaker die deze groep leidt.
     pub coordinator: String,
@@ -139,6 +140,7 @@ fn read_one(mut device: Renderer, groups: &[Group]) -> Speaker {
             online: false,
             volume: None,
             fixed: false,
+            muted: false,
             playing: false,
             coordinator,
             now: None,
@@ -152,10 +154,11 @@ fn read_one(mut device: Renderer, groups: &[Group]) -> Speaker {
     let volume = device.volume();
     // Een vast volume meldt de speaker altijd als 100, dus anders hoeft de vraag niet.
     let fixed = volume == Some(100) && device.has_fixed_volume().unwrap_or(false);
+    let muted = device.is_muted().unwrap_or(false);
     let leads = coordinator == device.uuid();
     let playing = leads && matches!(device.state(), Ok(TransportState::Playing | TransportState::Transitioning));
     let now = if playing { device.playing().ok().map(Now::new) } else { None };
-    Speaker { online: true, volume, fixed, playing, coordinator, now, battery: member.battery, device }
+    Speaker { online: true, volume, fixed, muted, playing, coordinator, now, battery: member.battery, device }
 }
 
 /// De speakers die vanzelf gekozen worden: alles wat speelt, en anders alles wat aan staat.

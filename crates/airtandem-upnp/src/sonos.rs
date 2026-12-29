@@ -16,6 +16,9 @@ const CONTENT: (&str, &str) =
 const TOPOLOGY: (&str, &str) = ("urn:schemas-upnp-org:service:ZoneGroupTopology:1", "/ZoneGroupTopology/Control");
 const PAGE: usize = 100;
 
+mod playback;
+pub use playback::Repeat;
+
 /// The places browsing starts from, by object id.
 pub const FAVOURITES: &str = "FV:2";
 pub const PLAYLISTS: &str = "SQ:";
@@ -108,6 +111,7 @@ pub struct Playing {
     pub track_uri: String,
     pub title: String,
     pub artist: String,
+    pub album: String,
     /// The text a radio station sends along.
     pub content: String,
     /// Bit depth and sample rate, on speakers that tell.
@@ -131,6 +135,7 @@ impl Playing {
             match node.name() {
                 "title" => self.title = node.text,
                 "creator" => self.artist = node.text,
+                "album" => self.album = node.text,
                 "streamContent" => self.content = node.text,
                 "streamInfo" => self.info = node.text,
                 _ => {}

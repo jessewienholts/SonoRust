@@ -53,6 +53,16 @@ const ID_QUEUE: i32 = 10_019;
 const ID_ENQUEUE: i32 = 10_020;
 const ID_REMOVE: i32 = 10_021;
 const ID_SHUFFLE: i32 = 10_022;
+const ID_REPEAT: i32 = 10_201;
+const ID_CROSSFADE: i32 = 10_202;
+const ID_FORWARD: i32 = 10_203;
+const ID_BACK: i32 = 10_204;
+const ID_GO_TO: i32 = 10_205;
+const ID_SLEEP: i32 = 10_206;
+const ID_PAUSE_ALL: i32 = 10_207;
+const ID_MUTE: i32 = 10_208;
+const ID_GROUP_MUTE: i32 = 10_209;
+const ID_FADE: i32 = 10_210;
 const ID_OPEN_FILE: i32 = 10_023;
 const ID_OPEN_ADDRESS: i32 = 10_024;
 const ID_NOW: i32 = 10_025;
@@ -86,6 +96,8 @@ Speakers: wat speelt wordt vanzelf gekozen, en speelt er niets, dan alle speaker
 Daarna blijft jouw keuze staan, tot je F5 drukt. Wat je afspeelt klinkt op alle gekozen speakers.\n\n\
 Speelt nu: Control+T leest titel, artiest, zender en bitrate voor. Control+5 gaat naar de lijst, waar je ze regel voor regel leest.\n\n\
 Control+1: bronnen\nControl+F: zoeken in al je bronnen\nControl+2: speakers\nControl+3: geluid van deze pc\nControl+4: wachtrij\nControl+5: speelt nu\nControl+T: voorlezen wat er speelt\n\
+Control+R: herhalen uit, alles of een nummer\nControl+Shift+rechts en Control+Shift+links: 10 seconden vooruit of terug\nControl+J: naar een tijd in het nummer\n\
+Control+Shift+P: alles pauzeren, in elke kamer\nControl+E: slaaptimer\nControl+M: de geselecteerde speaker dempen\nControl+Shift+M: de hele groep dempen\n\
 Control+spatie of Control+P: afspelen of pauzeren\nControl+rechts of Control+N: volgende\nControl+links of Control+B: vorige\nControl+H: shuffle aan of uit\n\
 Control+omhoog en Control+omlaag: volume van de geselecteerde speaker\nControl+Shift+omhoog en Control+Shift+omlaag: volume van de hele groep\nControl+I: instellingen van de geselecteerde speaker\n\
 Control+S: stream starten of stoppen\nF5: opnieuw zoeken naar speakers en ze weer vanzelf laten kiezen\nF1: deze uitleg\n\n\
@@ -105,6 +117,8 @@ Speakers: what is playing is chosen automatically, and if nothing is playing, al
 After that your choice stays until you press F5. What you play is heard on all chosen speakers.\n\n\
 Now playing: Control+T reads the title, artist, station and bitrate. Control+5 goes to the list, where you can read them line by line.\n\n\
 Control+1: sources\nControl+F: search all your sources\nControl+2: speakers\nControl+3: sound from this PC\nControl+4: queue\nControl+5: now playing\nControl+T: read what is playing\n\
+Control+R: repeat off, all or one track\nControl+Shift+Right and Control+Shift+Left: 10 seconds forward or back\nControl+J: go to a time in the track\n\
+Control+Shift+P: pause everything, in every room\nControl+E: sleep timer\nControl+M: mute the selected speaker\nControl+Shift+M: mute the whole group\n\
 Control+Space or Control+P: play or pause\nControl+Right or Control+N: next\nControl+Left or Control+B: previous\nControl+H: shuffle on or off\n\
 Control+Up and Control+Down: volume of the selected speaker\nControl+Shift+Up and Control+Shift+Down: volume of the whole group\nControl+I: settings of the selected speaker\n\
 Control+S: start or stop the stream\nF5: search for speakers again and let them be chosen automatically\nF1: this help\n\n\
@@ -114,6 +128,8 @@ Playing from a source replaces the speaker's queue. Radio leaves the queue as it
 With radio, previous and next start the station before or after it in the list you started it from."
     )
 }
+
+mod playback;
 
 /// Een regel in de bronnen.
 #[derive(Clone)]
@@ -476,6 +492,11 @@ fn menu_bar() -> MenuBar {
     item(&play, ID_PLAY, t!("Afspelen of pauzeren", "Play or pause"), "Ctrl+P");
     item(&play, ID_NEXT, t!("Volgende", "Next"), "Ctrl+N");
     item(&play, ID_PREVIOUS, t!("Vorige", "Previous"), "Ctrl+B");
+    play.append(ID_FORWARD, t!("10 seconden vooruit", "Forward 10 seconds"), "", ItemKind::Normal);
+    play.append(ID_BACK, t!("10 seconden terug", "Back 10 seconds"), "", ItemKind::Normal);
+    item(&play, ID_GO_TO, t!("Naar een tijd in het nummer...", "Go to a time in the track..."), "Ctrl+J");
+    item(&play, ID_PAUSE_ALL, t!("Alles pauzeren", "Pause everything"), "Ctrl+Shift+P");
+    item(&play, ID_SLEEP, t!("Slaaptimer...", "Sleep timer..."), "Ctrl+E");
     item(&play, ID_TELL_NOW, t!("Voorlezen wat er speelt", "Read what is playing"), "Ctrl+T");
     play.append(ID_OPEN_SOURCE, t!("Geselecteerde bron openen", "Open selected source"), "", ItemKind::Normal);
     item(&play, ID_PLAY_FOLDER, t!("Geselecteerde bron afspelen", "Play selected source"), "Ctrl+Enter");
@@ -492,6 +513,8 @@ fn menu_bar() -> MenuBar {
     );
     play.append(ID_REMOVE, t!("Verwijderen", "Remove"), "", ItemKind::Normal);
     item(&play, ID_SHUFFLE, t!("Shuffle aan of uit", "Shuffle on or off"), "Ctrl+H");
+    item(&play, ID_REPEAT, t!("Herhalen: uit, alles of een nummer", "Repeat: off, all or one track"), "Ctrl+R");
+    play.append(ID_CROSSFADE, t!("Crossfade aan of uit", "Crossfade on or off"), "", ItemKind::Normal);
     item(&play, ID_STREAM, t!("Stream starten of stoppen", "Start or stop stream"), "Ctrl+S");
     play.append(
         ID_LOG_OUT,
@@ -506,6 +529,9 @@ fn menu_bar() -> MenuBar {
     item(&speakers, ID_SOFTER, t!("Zachter", "Softer"), "Ctrl+Down");
     item(&speakers, ID_GROUP_LOUDER, t!("Hele groep harder", "Whole group louder"), "Ctrl+Shift+Up");
     item(&speakers, ID_GROUP_SOFTER, t!("Hele groep zachter", "Whole group softer"), "Ctrl+Shift+Down");
+    item(&speakers, ID_MUTE, t!("Dempen aan of uit", "Mute or unmute"), "Ctrl+M");
+    item(&speakers, ID_GROUP_MUTE, t!("Hele groep dempen aan of uit", "Mute or unmute whole group"), "Ctrl+Shift+M");
+    speakers.append(ID_FADE, t!("Langzaam naar een volume...", "Fade to a volume..."), "", ItemKind::Normal);
     item(&speakers, ID_SETTINGS, t!("Instellingen van speaker...", "Speaker settings..."), "Ctrl+I");
     item(&speakers, ID_REFRESH, t!("Opnieuw zoeken", "Search again"), "F5");
     let go = Menu::builder().build();
@@ -677,10 +703,13 @@ impl Window {
         });
         // Overal behalve in het zoekveld, waar deze toetsen bij het typen horen.
         self.frame.bind_internal(EventType::CHAR_HOOK, |event| {
-            let only_control = event.control_down() && !event.alt_down() && !event.shift_down();
+            let control = event.control_down() && !event.alt_down();
+            let (only_control, with_shift) = (control && !event.shift_down(), control && event.shift_down());
             let id = match event.get_key_code().unwrap_or(0) {
                 WXK_LEFT if only_control => Some(ID_PREVIOUS),
                 WXK_RIGHT if only_control => Some(ID_NEXT),
+                WXK_LEFT if with_shift => Some(ID_BACK),
+                WXK_RIGHT if with_shift => Some(ID_FORWARD),
                 WXK_SPACE if only_control => Some(ID_PLAY),
                 _ => None,
             };
@@ -728,6 +757,16 @@ impl Window {
             ID_OPEN_FILE => self.open_file(),
             ID_OPEN_ADDRESS => self.open_address(),
             ID_SHUFFLE => self.toggle_shuffle(),
+            ID_REPEAT => self.change_repeat(),
+            ID_CROSSFADE => self.toggle_crossfade(),
+            ID_FORWARD => self.skip(10),
+            ID_BACK => self.skip(-10),
+            ID_GO_TO => self.go_to_time(),
+            ID_SLEEP => self.sleep_timer(),
+            ID_PAUSE_ALL => self.pause_all(),
+            ID_MUTE => self.toggle_mute(),
+            ID_GROUP_MUTE => self.toggle_group_mute(),
+            ID_FADE => self.fade(),
             ID_REFRESH => {
                 self.list_apps();
                 {
@@ -857,6 +896,7 @@ impl Window {
                     && (recent || speaker.volume.is_none())
                 {
                     speaker.volume = old.volume;
+                    speaker.muted = old.muted;
                 }
             }
             if found.iter().any(|s| s.playing) {
@@ -961,6 +1001,9 @@ impl Window {
                 |text: &str| if text.is_empty() { t!("niet bekend", "unknown").to_owned() } else { text.to_owned() };
             rows.push(tf!("Titel: {}", "Title: {}", or_unknown(&now.title)));
             rows.push(tf!("Artiest: {}", "Artist: {}", or_unknown(&now.artist)));
+            if !now.album.is_empty() {
+                rows.push(format!("Album: {}", now.album));
+            }
             if !now.station.is_empty() {
                 rows.push(tf!("Zender: {}", "Station: {}", now.station));
             }
@@ -1000,12 +1043,6 @@ impl Window {
         self.now.set_selection(selected.unwrap_or(0).min(rows.len() as u32 - 1), true);
     }
 
-    fn tell_now(&self) {
-        let rows = self.now_rows();
-        let known: Vec<String> = rows.into_iter().filter(|r| !r.ends_with(t!(": niet bekend", ": unknown"))).collect();
-        self.say(&format!("{}.", known.join(". ")));
-    }
-
     fn speaker_rows(&self) -> Vec<String> {
         let state = self.state.borrow();
         state
@@ -1030,6 +1067,9 @@ impl Window {
                     row += t!(", vast volume", ", fixed volume");
                 } else if let Some(volume) = s.volume {
                     row += &format!(", volume {volume}");
+                }
+                if s.muted {
+                    row += t!(", gedempt", ", muted");
                 }
                 if s.playing {
                     row += t!(", speelt", ", playing");
