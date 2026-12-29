@@ -27,7 +27,7 @@ use crate::{
     live::{self, Live},
     now::{self, Now},
     own::{self, Stream},
-    services::{Catalog, Entry, Fault, Login, Service},
+    services::{self, Catalog, Entry, Fault, Login, Service},
     speakers::{self, Speaker, explain},
 };
 
@@ -76,6 +76,7 @@ fn keys() -> &'static str {
     t!(
         "Bronnen: Enter opent een map of speelt iets af. Backspace gaat terug. \
 Control+Enter speelt een hele map af. Control+Shift+Enter zet iets achteraan in de wachtrij. Wat je vaak gebruikt komt bovenaan.\n\n\
+Links: Control+L speelt ook een link af naar een nummer, album of afspeellijst van Spotify, Apple Music, Tidal of Deezer.\n\n\
 Muziekdiensten vastzetten: Control+K zet een dienst vast bovenaan de bronnen, of haalt hem er weer uit. \
 Dat kan ook in Alle muziekdiensten. Delete haalt een dienst uit de bronnen. Zoeken in al je bronnen gebruikt dezelfde diensten.\n\n\
 Sonos-favorieten: Control+D zet wat je geselecteerd hebt bij je favorieten, Control+Shift+D wat er nu speelt. \
@@ -95,6 +96,7 @@ Afspelen uit een bron vervangt de wachtrij van de speaker. Radio laat de wachtri
 Bij radio starten vorige en volgende de zender ervoor of erna uit de lijst waaruit je de zender startte.",
         "Sources: Enter opens a folder or plays something. Backspace goes back. \
 Control+Enter plays a whole folder. Control+Shift+Enter adds something to the end of the queue. What you use often comes first.\n\n\
+Links: Control+L also plays a link to a track, album or playlist from Spotify, Apple Music, Tidal or Deezer.\n\n\
 Pinning music services: Control+K pins a service at the top of the sources, or takes it out again. \
 This also works in All music services. Delete takes a service out of the sources. Searching all your sources uses the same services.\n\n\
 Sonos favorites: Control+D adds what you have selected to your favorites, Control+Shift+D what is playing now. \
@@ -480,7 +482,7 @@ fn menu_bar() -> MenuBar {
     play.append(ID_OPEN_SOURCE, t!("Geselecteerde bron openen", "Open selected source"), "", ItemKind::Normal);
     item(&play, ID_PLAY_FOLDER, t!("Geselecteerde bron afspelen", "Play selected source"), "Ctrl+Enter");
     item(&play, ID_OPEN_FILE, t!("Radiobestand openen...", "Open radio file..."), "Ctrl+O");
-    item(&play, ID_OPEN_ADDRESS, t!("Adres van radiostream openen...", "Open radio stream address..."), "Ctrl+L");
+    item(&play, ID_OPEN_ADDRESS, t!("Adres of link openen...", "Open address or link..."), "Ctrl+L");
     item(&play, ID_ENQUEUE, t!("Toevoegen aan wachtrij", "Add to queue"), "Ctrl+Shift+Enter");
     item(&play, ID_PIN, t!("Bron vastzetten of losmaken", "Pin or unpin source"), "Ctrl+K");
     item(&play, ID_KEEP, t!("Selectie toevoegen aan Sonos-favorieten", "Add selection to Sonos favorites"), "Ctrl+D");
@@ -1674,15 +1676,24 @@ impl Window {
 
     fn open_address(&self) {
         let question = t!(
-            "Adres van de radiostream, of van een PLS- of M3U-lijst:",
-            "Address of the radio stream, or of a PLS or M3U list:"
+            "Adres van een radiostream of van een PLS- of M3U-lijst, of een link uit Spotify, Apple Music, Tidal of Deezer:",
+            "Address of a radio stream or of a PLS or M3U list, or a link from Spotify, Apple Music, Tidal or Deezer:"
         );
-        let dialog =
-            TextEntryDialog::builder(&self.frame, question, t!("Radiostream openen", "Open radio stream")).build();
+        let dialog = TextEntryDialog::builder(&self.frame, question, t!("Adres openen", "Open address")).build();
         if dialog.show_modal() != ID_OK {
             return;
         }
         let address = dialog.get_value().unwrap_or_default();
+        if let Some(link) = services::shared(&address) {
+            let Some(catalog) = self.catalog() else {
+                return;
+            };
+            match catalog.open_shared(&link) {
+                Ok((item, service)) => self.play(item, Some(service)),
+                Err(why) => self.say(&tf!("Openen lukte niet: {why}.", "Opening failed: {why}.")),
+            }
+            return;
+        }
         if self.begin() {
             self.say(t!("Het adres wordt bekeken.", "Checking the address."));
             background(
@@ -2426,9 +2437,13 @@ impl Window {
             self.play_queued(item);
             return;
         }
-        let Some((item, service)) = self.selected_item() else {
-            return;
-        };
+        if let Some((item, service)) = self.selected_item() {
+            self.play(item, service);
+        }
+    }
+
+    /// Speelt iets af op de gekozen speakers.
+    fn play(&self, item: Item, service: Option<Arc<Service>>) {
         let Some((all, chosen)) = self.targets() else {
             return;
         };

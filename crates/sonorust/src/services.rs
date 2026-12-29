@@ -31,6 +31,9 @@ use crate::{
 const NAMESPACE: &str = "http://www.sonos.com/Services/1.1";
 const PAGE: usize = 100;
 const SPOTIFY: u32 = 9;
+const DEEZER: u32 = 2;
+const TIDAL: u32 = 174;
+const APPLE_MUSIC: u32 = 204;
 const SONOS_RADIO: u32 = 303;
 const TUNEIN: u32 = 254;
 const SONOS_RADIO_START: &str = "https://sali.sonos.superhi.fi/browse/v1";
@@ -406,6 +409,65 @@ fn parse_fault(nodes: &[Node]) -> Option<Fault> {
     })
 }
 
+/// Wat een deellink van een muziekdienst aanwijst.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Shared {
+    service: u32,
+    /// Zoals de dienst het noemt: `track`, `album` of `playlist`.
+    kind: &'static str,
+    id: String,
+}
+
+/// Leest een link uit het deelmenu van Spotify, Tidal, Deezer of Apple Music. De nummers volgen SoCo.
+pub fn shared(address: &str) -> Option<Shared> {
+    const KINDS: [&str; 6] = ["track", "album", "playlist", "episode", "show", "song"];
+    let kind_of = |text: &str| KINDS.into_iter().find(|k| *k == text);
+    let is_id = |id: &&str| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    let address = address.trim();
+    let spotify = |kind, id: &str| Shared {
+        service: SPOTIFY,
+        // Een podcast gaat zoals een afspeellijst, en een aflevering zoals een nummer.
+        kind: match kind {
+            "show" => "playlist",
+            "episode" => "track",
+            kind => kind,
+        },
+        id: format!("spotify:{kind}:{id}"),
+    };
+    if let Some(rest) = address.strip_prefix("spotify:") {
+        let (kind, id) = rest.split_once(':')?;
+        return Some(spotify(kind_of(kind)?, Some(id).filter(is_id)?));
+    }
+    let url = url::Url::parse(address).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+    let parts: Vec<&str> = url.path_segments()?.filter(|p| !p.is_empty()).collect();
+    let at = parts.iter().position(|p| kind_of(p).is_some())?;
+    let kind = kind_of(parts[at])?;
+    let next = parts.get(at + 1).copied().filter(is_id);
+    match url.host_str()?.trim_start_matches("www.") {
+        "open.spotify.com" | "play.spotify.com" if kind != "song" => Some(spotify(kind, next?)),
+        "tidal.com" | "listen.tidal.com" if matches!(kind, "track" | "album" | "playlist") => {
+            Some(Shared { service: TIDAL, kind, id: format!("{kind}/{}", next?) })
+        }
+        "deezer.com" if matches!(kind, "track" | "album" | "playlist") => {
+            Some(Shared { service: DEEZER, kind, id: format!("{kind}-{}", next?) })
+        }
+        "music.apple.com" => {
+            // Hier staat meestal eerst nog de naam. Een nummer kan ook in een album worden aangewezen.
+            let id = parts.last().copied().filter(|_| parts.len() > at + 1).filter(is_id)?;
+            let song = url.query_pairs().find(|(key, _)| key == "i").map(|(_, value)| value.into_owned());
+            match (kind, song) {
+                ("album", Some(song)) if is_id(&song.as_str()) => {
+                    Some(Shared { service: APPLE_MUSIC, kind: "track", id: format!("song:{song}") })
+                }
+                ("song", _) => Some(Shared { service: APPLE_MUSIC, kind: "track", id: format!("song:{id}") }),
+                ("album" | "playlist", _) => Some(Shared { service: APPLE_MUSIC, kind, id: format!("{kind}:{id}") }),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Een begonnen inlogpoging.
 pub struct Login {
     pub page: String,
@@ -437,6 +499,34 @@ impl Catalog {
 
     pub fn all(&self) -> &[Arc<Service>] {
         &self.services
+    }
+
+    /// Maakt van een deellink iets om af te spelen, met de dienst waar het vandaan komt.
+    pub fn open_shared(&self, link: &Shared) -> Result<(sonos::Item, Arc<Service>), String> {
+        let service = self
+            .services
+            .iter()
+            .find(|s| s.id == link.service)
+            .ok_or(t!("Sonos biedt deze muziekdienst hier niet aan", "Sonos doesn't offer this music service here"))?;
+        let kind = match link.kind {
+            "track" => t!("Nummer", "Track"),
+            "album" => "Album",
+            _ => t!("Afspeellijst", "Playlist"),
+        };
+        let entry = Entry {
+            id: link.id.clone(),
+            title: tf!("{kind} van {}", "{kind} from {}", service.name),
+            kind: link.kind.into(),
+            can_play: true,
+            can_open: link.kind != "track",
+            ..Entry::default()
+        };
+        let mut item = self.playable(service, &entry);
+        if link.kind == "track" && service.id != SPOTIFY {
+            // Welk soort bestand het is staat niet in de link. Zonder soort zoekt de speaker het zelf op.
+            item.uri = url::form_urlencoded::byte_serialize(link.id.as_bytes()).collect();
+        }
+        Ok((item, Arc::clone(service)))
     }
 
     /// De dienst in een adres van de speaker, en het nummer dat iets daar heeft.
@@ -839,6 +929,41 @@ mod tests {
         assert!(elements(&album.metadata).is_ok());
         let station = catalog.playable(&catalog.services[1], &entry("stream", false));
         assert!(station.uri.starts_with("x-sonosapi-stream:spotify%3Ax%3A1?sid=254&"));
+    }
+
+    #[test]
+    fn reads_share_links() {
+        let read = |text: &str| shared(text).map(|s| (s.service, s.kind, s.id));
+        let found = |service, kind, id: &str| Some((service, kind, id.to_owned()));
+        let track = found(SPOTIFY, "track", "spotify:track:4uLU6h");
+        assert_eq!(read("https://open.spotify.com/track/4uLU6h?si=abc"), track);
+        assert_eq!(read(" https://open.spotify.com/intl-nl/track/4uLU6h "), track);
+        assert_eq!(read("spotify:track:4uLU6h"), track);
+        assert_eq!(read("https://open.spotify.com/show/x1"), found(SPOTIFY, "playlist", "spotify:show:x1"));
+        assert_eq!(read("https://tidal.com/browse/album/157273956"), found(TIDAL, "album", "album/157273956"));
+        assert_eq!(
+            read("https://www.deezer.com/en/playlist/5390258182"),
+            found(DEEZER, "playlist", "playlist-5390258182")
+        );
+        let album = "https://music.apple.com/dk/album/black-velvet/217502930";
+        assert_eq!(read(album), found(APPLE_MUSIC, "album", "album:217502930"));
+        assert_eq!(read(&format!("{album}?l=en&i=217503142")), found(APPLE_MUSIC, "track", "song:217503142"));
+        let list = "https://music.apple.com/de/playlist/mine/pl.u-rR2PCrLdLJk";
+        assert_eq!(read(list), found(APPLE_MUSIC, "playlist", "playlist:pl.u-rR2PCrLdLJk"));
+        for other in
+            ["https://example.com/track/1", "http://radio.example/stream.mp3", "https://open.spotify.com/", "x"]
+        {
+            assert_eq!(read(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_share_link_becomes_something_to_play() {
+        let catalog = catalog();
+        let (album, _) = catalog.open_shared(&shared("spotify:album:1").unwrap()).unwrap();
+        assert_eq!(album.uri, "x-rincon-cpcontainer:1004206cspotify%3Aalbum%3A1?sid=9&flags=8300&sn=3");
+        assert_eq!(album.title, "Album van Spotify");
+        assert!(catalog.open_shared(&shared("https://tidal.com/track/1").unwrap()).is_err());
     }
 
     #[test]
