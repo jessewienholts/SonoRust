@@ -9,7 +9,8 @@ press F1 for the keyboard shortcuts.
 ## Features
 
 - Choose and group speakers, with volume per speaker or for the whole group.
-- See what is playing, with title, artist, station and bitrate, and the battery level of portable speakers.
+- See what is playing, with title, artist, station and bitrate.
+- See the battery level of a portable speaker, and whether it's charging.
 - Play Sonos favorites, playlists, your music library, radio stations and music services such as TuneIn and Spotify.
 - Add and remove Sonos favorites, pin music services, and save your own radio streams (PLS, M3U or a web address).
 - View and change the queue, shuffle, and change speaker settings such as bass and treble.
