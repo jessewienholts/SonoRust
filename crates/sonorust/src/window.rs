@@ -61,6 +61,7 @@ const ID_KEEP: i32 = 10_027;
 const ID_KEEP_NOW: i32 = 10_028;
 const ID_PIN: i32 = 10_029;
 const ID_OPEN_SOURCE: i32 = 10_030;
+const ID_UPDATE_LIBRARY: i32 = 10_701;
 
 const TICK_MS: i32 = 2_500;
 /// Zo lang blijft een app in de lijst nadat hij stil werd.
@@ -493,6 +494,7 @@ fn menu_bar() -> MenuBar {
     play.append(ID_REMOVE, t!("Verwijderen", "Remove"), "", ItemKind::Normal);
     item(&play, ID_SHUFFLE, t!("Shuffle aan of uit", "Shuffle on or off"), "Ctrl+H");
     item(&play, ID_STREAM, t!("Stream starten of stoppen", "Start or stop stream"), "Ctrl+S");
+    play.append(ID_UPDATE_LIBRARY, t!("Muziekbibliotheek bijwerken", "Update music library"), "", ItemKind::Normal);
     play.append(
         ID_LOG_OUT,
         t!("Uitloggen bij geselecteerde dienst", "Sign out of selected service"),
@@ -724,6 +726,7 @@ impl Window {
             ID_OPEN_SOURCE => self.open_selected(),
             ID_PIN => self.toggle_pin(),
             ID_KEEP => self.keep_selected(),
+            ID_UPDATE_LIBRARY => self.update_library(),
             ID_KEEP_NOW => self.keep_playing(),
             ID_OPEN_FILE => self.open_file(),
             ID_OPEN_ADDRESS => self.open_address(),
@@ -2207,6 +2210,33 @@ impl Window {
             return None;
         }
         Some((item, service))
+    }
+
+    /// Laat Sonos zoeken naar nieuwe muziek in de mappen van de bibliotheek.
+    fn update_library(&self) {
+        let Some(device) = self.any_speaker() else {
+            return;
+        };
+        if !self.begin() {
+            return;
+        }
+        background(
+            move || device.update_library().map_err(|e| explain(&e)),
+            |w, result| {
+                w.done();
+                match result {
+                    Ok(true) => w.say(t!(
+                        "Sonos werkt de muziekbibliotheek bij. Dat kan even duren.",
+                        "Sonos is updating the music library. This can take a while."
+                    )),
+                    Ok(false) => w.say(t!(
+                        "Sonos is de muziekbibliotheek al aan het bijwerken.",
+                        "Sonos is already updating the music library."
+                    )),
+                    Err(why) => w.say(&tf!("Bijwerken lukte niet: {why}.", "Updating failed: {why}.")),
+                }
+            },
+        );
     }
 
     // Wachtrij
