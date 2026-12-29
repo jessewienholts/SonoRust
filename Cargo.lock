@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "airtandem-audio"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "airtandem-upnp",
  "tracing",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "airtandem-upnp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "airtandem-upnp",
  "getrandom",
@@ -1115,10 +1115,11 @@ dependencies = [
 
 [[package]]
 name = "sonorust"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "airtandem-audio",
  "airtandem-upnp",
+ "base64",
  "live-region",
  "serde_json",
  "shipfitter",

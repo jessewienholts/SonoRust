@@ -17,7 +17,9 @@ press F1 for the keyboard shortcuts.
 
 ## Good to know
 
-- Add a music service in the Sonos app first. Some services also need you to sign in once through your browser.
+- If a music service hasn't been added to your Sonos system yet, SonoRust offers to add it when you play something from
+  it. Some services need you to sign in once through your browser. A few can only be added in the Sonos app.
+- SonoRust checks GitHub for a new version when it starts, and asks before downloading and installing it.
 - Settings are stored in `.sonorust` in your user folder. Sign-ins are encrypted for your Windows account, and SonoRust
   never sees your password.
 - Set the environment variable `SONORUST_LANG` to `nl` or `en` to choose the language yourself.

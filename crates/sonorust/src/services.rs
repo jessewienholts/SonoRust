@@ -13,10 +13,11 @@ use std::{
 };
 
 use airtandem_upnp::{
-    Renderer,
+    Error, Renderer,
     sonos::{self, FAVOURITES, tags},
     xml::{Node, elements, escape},
 };
+use base64::{Engine, prelude::BASE64_STANDARD};
 use ureq::{
     Agent,
     tls::{RootCerts, TlsConfig, TlsProvider},
@@ -75,6 +76,13 @@ pub struct Entry {
     pub can_play: bool,
 }
 
+impl Entry {
+    /// Of dit een podcast is, of een aflevering ervan.
+    pub fn is_podcast(&self) -> bool {
+        matches!(self.kind.as_str(), "show" | "episode")
+    }
+}
+
 #[derive(Debug)]
 pub enum Fault {
     /// Er moet (opnieuw) worden ingelogd.
@@ -94,7 +102,8 @@ impl Fault {
     }
 }
 
-type Tokens = BTreeMap<u32, (String, String)>;
+/// Per dienst de sleutel, de geheime sleutel, en welke gebruiker het is als de dienst dat zei.
+type Tokens = BTreeMap<u32, Vec<String>>;
 
 /// Buiten AppData, omdat die map voor een app die door een andere app is gestart afgeschermd kan zijn.
 fn token_file() -> Option<PathBuf> {
@@ -113,10 +122,19 @@ fn tokens() -> &'static Mutex<Tokens> {
 }
 
 fn token(id: u32) -> Option<(String, String)> {
-    tokens().lock().unwrap_or_else(PoisonError::into_inner).get(&id).cloned()
+    match tokens().lock().unwrap_or_else(PoisonError::into_inner).get(&id)?.as_slice() {
+        [token, key, ..] => Some((token.clone(), key.clone())),
+        _ => None,
+    }
 }
 
-fn keep_token(id: u32, token: Option<(String, String)>) {
+/// Welke gebruiker is ingelogd, zoals de dienst die aanduidt. Leeg als dat niet bekend is.
+fn token_user(id: u32) -> String {
+    let all = tokens().lock().unwrap_or_else(PoisonError::into_inner);
+    all.get(&id).and_then(|t| t.get(2)).cloned().unwrap_or_default()
+}
+
+fn keep_token(id: u32, token: Option<Vec<String>>) {
     let mut all = tokens().lock().unwrap_or_else(PoisonError::into_inner);
     match token {
         Some(token) => all.insert(id, token),
@@ -146,6 +164,11 @@ fn agent() -> &'static Agent {
             .build()
             .into()
     })
+}
+
+/// Vraagt iets op buiten de muziekdiensten om, met een eigen tijdslimiet.
+pub fn plain_get(url: &str, limit: Duration) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    agent().get(url).config().timeout_global(Some(limit)).user_agent("SonoRust").build().call()
 }
 
 fn get(url: &str) -> Option<String> {
@@ -406,6 +429,15 @@ fn parse_fault(nodes: &[Node]) -> Option<Fault> {
     })
 }
 
+/// Sonos wil de aanduiding van de gebruiker als base64, maar diensten geven hem ook hexadecimaal.
+fn user_code(given: &str) -> String {
+    let given = given.trim();
+    let bytes: Option<Vec<u8>> = (given.len() == 32 && given.is_ascii())
+        .then(|| (0..32).step_by(2).map(|i| u8::from_str_radix(&given[i..i + 2], 16).ok()).collect())
+        .flatten();
+    bytes.map_or_else(|| given.to_owned(), |b| BASE64_STANDARD.encode(b))
+}
+
 /// Een begonnen inlogpoging.
 pub struct Login {
     pub page: String,
@@ -503,7 +535,9 @@ impl Catalog {
                 let Some(fresh) = fresh else {
                     return Err(Fault::Login);
                 };
-                keep_token(service.id, Some(fresh));
+                let mut kept = vec![fresh.0, fresh.1];
+                kept.extend(Some(token_user(service.id)).filter(|u| !u.is_empty()));
+                keep_token(service.id, Some(kept));
                 self.send(service, action, args).map_err(|(fault, _)| fault)
             }
             other => other.map_err(|(fault, _)| fault),
@@ -635,6 +669,40 @@ impl Catalog {
         Ok(Login { page, code, link, device: field("linkDeviceId") })
     }
 
+    /// Voegt een dienst toe aan het Sonos-systeem, zodat de speakers er zelf van kunnen afspelen. Bij een dienst
+    /// met een account krijgt Sonos de sleutel waarmee SonoRust is ingelogd.
+    pub fn add_to_sonos(&self, device: &Renderer, service: &Service) -> Result<(), String> {
+        let account = if service.auth == Auth::Anonymous {
+            None
+        } else {
+            // Vernieuwt meteen een verlopen sleutel.
+            if let Err(Fault::Login) = self.browse(service, "", 0) {
+                return Err(Fault::Login.text());
+            }
+            let (token, key) = token(service.id).ok_or_else(|| Fault::Login.text())?;
+            let user = user_code(&token_user(service.id));
+            let wrap = |text: &str| {
+                protect::wrap(text, &self.household).ok_or_else(|| {
+                    t!("de inloggegevens konden niet worden klaargezet", "the sign-in couldn't be prepared").to_owned()
+                })
+            };
+            Some(sonos::Account {
+                token: wrap(&token)?,
+                key: wrap(&key)?,
+                device: wrap(&self.household)?,
+                user: if user.is_empty() { user } else { wrap(&user)? },
+            })
+        };
+        device.add_account(service.id * 256 + 7, account.as_ref()).map_err(|error| match error {
+            Error::Rejected(402, _) => t!(
+                "Sonos nam het account niet aan. Misschien is het al toegevoegd",
+                "Sonos didn't accept the account. It may have been added already"
+            )
+            .into(),
+            other => explain(&other),
+        })
+    }
+
     /// Wacht tot het inloggen in de browser klaar is. `wanted` zegt of het nog moet doorgaan.
     pub fn finish_login(&self, service: &Service, login: &Login, wanted: impl Fn() -> bool) -> Result<(), Fault> {
         let deadline = Instant::now() + Duration::from_secs(600);
@@ -646,7 +714,11 @@ impl Catalog {
                 Ok(nodes) => {
                     if let Some(token) = child(&nodes, "authToken") {
                         let key = child(&nodes, "privateKey").unwrap_or_default();
-                        keep_token(service.id, Some((token.to_owned(), key.to_owned())));
+                        let user = child(&nodes, "userIdHashCode");
+                        keep_token(
+                            service.id,
+                            Some([Some(token), Some(key), user].into_iter().flatten().map(str::to_owned).collect()),
+                        );
                         return Ok(());
                     }
                 }
@@ -811,6 +883,15 @@ mod tests {
     }
 
     #[test]
+    fn user_codes_become_base64() {
+        assert_eq!(user_code("000102030405060708090a0b0c0d0e0f"), "AAECAwQFBgcICQoLDA0ODw==");
+        assert_eq!(user_code("AAECAwQFBgcICQoLDA0ODw=="), "AAECAwQFBgcICQoLDA0ODw==");
+        // Een eerder bewaarde inlog heeft dit nog niet.
+        let old: Tokens = serde_json::from_str(r#"{"9":["a","b"]}"#).unwrap();
+        assert_eq!(old[&9], ["a", "b"]);
+    }
+
+    #[test]
     fn tells_faults_apart() {
         let fault = |code: &str| {
             parse_fault(&elements(&format!("<e><Fault><faultcode>{code}</faultcode></Fault></e>")).unwrap()).unwrap()
@@ -909,6 +990,35 @@ mod tests {
             device.queue_position(),
             device.shuffle()
         );
+    }
+
+    /// Toont de volgorde van de zoekresultaten voor `ZOEK`. Vraagt alleen dingen op.
+    #[test]
+    #[ignore = "heeft speakers en internet nodig"]
+    fn shows_search_order() {
+        let address = std::env::var("SONOS").expect("zet SONOS op het ip-adres van een speaker");
+        let text = std::env::var("ZOEK").unwrap_or_else(|_| "npo radio 2".into());
+        let device =
+            Renderer::from_location(&format!("http://{address}:1400/xml/device_description.xml").parse().unwrap())
+                .unwrap();
+        let catalog = Catalog::load(&device).unwrap();
+        let mut found = Vec::new();
+        for service in catalog.mine().into_iter().filter(|s| !s.needs_login()) {
+            match catalog.search(&service, &text) {
+                Ok(entries) => found.extend(entries.into_iter().map(|e| (service.name.clone(), e))),
+                Err(fault) => println!("{}: {}", service.name, fault.text()),
+            }
+        }
+        let show = |found: &[(String, Entry)]| {
+            for (service, e) in found.iter().take(15) {
+                println!("  {} | {} | {} | {service}", e.title, e.artist, e.kind);
+            }
+        };
+        println!("{} gevonden, eerst:", found.len());
+        show(&found);
+        crate::rank::sort(&mut found, &text, |(_, e)| (&e.title, &e.artist, e.is_podcast()));
+        println!("nu:");
+        show(&found);
     }
 
     /// Zet twee proeffavorieten in het systeem van `SONOS` en haalt ze weer weg. Speelt niets af.

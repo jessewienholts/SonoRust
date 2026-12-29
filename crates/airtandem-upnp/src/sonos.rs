@@ -71,6 +71,15 @@ pub struct Item {
     pub is_container: bool,
 }
 
+/// A signed-in account, with every value wrapped the way the speaker wants it.
+pub struct Account {
+    pub token: String,
+    pub key: String,
+    pub device: String,
+    /// Which user it is, or empty if the service didn't say.
+    pub user: String,
+}
+
 /// Whether an address is radio or another endless stream.
 fn is_stream(uri: &str) -> bool {
     const STREAMS: [&str; 7] = [
@@ -294,6 +303,28 @@ impl Renderer {
             .send(&system, "GetString", "", &[("VariableName", "R_TrialZPSerial".to_owned())])?
             .remove("StringValue");
         household.zip(serial).ok_or_else(|| Error::Invalid("it didn't say which system it is".into()))
+    }
+
+    /// Adds an account of a music service to the whole Sonos system. `service` is the type the speaker
+    /// uses for it. A service that needs no sign-in has no `account`; its values come already wrapped.
+    pub fn add_account(&self, service: u32, account: Option<&Account>) -> Result<()> {
+        let system = self.service_at("urn:schemas-upnp-org:service:SystemProperties:1", "/SystemProperties/Control")?;
+        let kind = ("AccountType", service.to_string());
+        let Some(account) = account else {
+            let args = [kind, ("AccountID", String::new()), ("AccountPassword", String::new())];
+            return self.send(&system, "AddAccountX", "", &args).map(drop);
+        };
+        let args = [
+            kind,
+            ("AccountToken", account.token.clone()),
+            ("AccountKey", account.key.clone()),
+            ("OAuthDeviceID", account.device.clone()),
+            ("AuthorizationCode", String::new()),
+            ("RedirectURI", String::new()),
+            ("UserIdHashCode", account.user.clone()),
+            ("AccountTier", "1".to_owned()),
+        ];
+        self.send(&system, "AddOAuthAccountX", "", &args).map(drop)
     }
 
     /// Changes the volume of the whole group this speaker leads, keeping the balance between its

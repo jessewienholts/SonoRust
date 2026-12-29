@@ -23,12 +23,15 @@ use wx_utils::{menu_label, post_to_ui, window_geometry};
 use wxdragon::{prelude::*, utils::BrowserLaunchFlags};
 
 use crate::{
+    instance,
     lang::{t, tf},
     live::{self, Live},
     now::{self, Now},
     own::{self, Stream},
+    rank,
     services::{Catalog, Entry, Fault, Login, Service},
     speakers::{self, Speaker, explain},
+    update::{self, Release},
 };
 
 const ID_PLAY: i32 = 10_001;
@@ -631,6 +634,7 @@ impl Window {
         window.list_apps();
         window.show_now();
         window.frame.show(true);
+        instance::mark(window.frame.get_handle());
         window.sources.set_focus();
         window.find_speakers();
         let timer = Timer::new(&window.frame);
@@ -646,6 +650,11 @@ impl Window {
         });
         timer.start(TICK_MS, false);
         window.state.borrow_mut().timer = Some(timer);
+        background(update::check, |w, found| {
+            if let Some(release) = found {
+                w.offer_update(release);
+            }
+        });
     }
 
     fn bind(&self) {
@@ -668,6 +677,7 @@ impl Window {
             });
         });
         self.query.on_text_enter(|_| with_window(|w| w.search()));
+        self.query.on_text_changed(|_| with_window(|w| w.query_changed()));
         self.speakers.on_selection_changed(|_| with_window(|w| w.show_volume()));
         self.speakers.bind_internal(EventType::CHAR_HOOK, |event| {
             on_key(event, |code| match code {
@@ -777,6 +787,39 @@ impl Window {
 
     fn done(&self) {
         self.state.borrow_mut().busy = false;
+    }
+
+    /// Vraagt iets met Ja en Nee.
+    fn ask(&self, title: &str, question: &str) -> bool {
+        MessageDialog::builder(&self.frame, question, title)
+            .with_style(MessageDialogStyle::YesNo | MessageDialogStyle::IconQuestion)
+            .build()
+            .show_modal()
+            == ID_YES
+    }
+
+    fn offer_update(&self, release: Release) {
+        let question = tf!(
+            "SonoRust {} is beschikbaar. Je hebt nu versie {}. Wil je de nieuwe versie downloaden en installeren? \
+             SonoRust start daarna opnieuw.",
+            "SonoRust {} is available. You now have version {}. Do you want to download and install the new version? SonoRust restarts afterwards.",
+            release.version,
+            env!("CARGO_PKG_VERSION")
+        );
+        if !self.ask(t!("Nieuwe versie", "New version"), &question) {
+            return;
+        }
+        self.say(t!("Nieuwe versie downloaden.", "Downloading the new version."));
+        background(
+            move || update::install(&release),
+            |w, result| match result {
+                Ok(()) => {
+                    w.say(t!("SonoRust start opnieuw.", "SonoRust is restarting."));
+                    w.frame.close(true);
+                }
+                Err(why) => w.say(&tf!("Bijwerken lukte niet: {why}.", "Updating failed: {why}.")),
+            },
+        );
     }
 
     // Speakers
@@ -2097,6 +2140,29 @@ impl Window {
         }
     }
 
+    /// Haalt de zoekresultaten weg zodra het zoekveld leeg is. De focus blijft in het zoekveld.
+    fn query_changed(&self) {
+        if !self.query.get_value().trim().is_empty() {
+            return;
+        }
+        {
+            let mut state = self.state.borrow_mut();
+            if !state.levels.iter().any(|l| matches!(l.place, Place::Results)) {
+                return;
+            }
+            // De wachtrij kan boven de resultaten geopend zijn, en hoort er niet bij.
+            if state.levels.last().is_some_and(|l| matches!(l.place, Place::Queue(_))) {
+                let last = state.levels.len() - 1;
+                state.levels.drain(1..last);
+                return;
+            }
+            state.levels.truncate(1);
+        }
+        self.show_level();
+        self.refresh_home();
+        self.say(t!("Bronnen", "Sources"));
+    }
+
     fn search(&self) {
         let text = self.query.get_value().trim().to_owned();
         if text.is_empty() {
@@ -2149,10 +2215,19 @@ impl Window {
                         }
                     }
                 });
+                rank::sort(&mut things, &text, |thing| match thing {
+                    Thing::Sonos(item) => (&item.title, &item.artist, false),
+                    Thing::In(_, entry) => (&entry.title, &entry.artist, entry.is_podcast()),
+                    _ => ("", "", false),
+                });
                 (text, things, problems)
             },
             |w, (text, things, problems)| {
                 w.done();
+                // Wie het zoekveld intussen leegmaakte, wil de resultaten niet meer.
+                if w.query.get_value().trim().is_empty() {
+                    return;
+                }
                 let trouble = if problems.is_empty() { String::new() } else { format!(" {}.", problems.join(". ")) };
                 if things.is_empty() {
                     w.say(&tf!("Niets gevonden voor {text}.{trouble}", "Nothing found for {text}.{trouble}"));
@@ -2426,9 +2501,13 @@ impl Window {
             self.play_queued(item);
             return;
         }
-        let Some((item, service)) = self.selected_item() else {
-            return;
-        };
+        if let Some((item, service)) = self.selected_item() {
+            self.play_item(item, service, true);
+        }
+    }
+
+    /// Speelt iets af. Weigert de speaker het, dan komt met `offer` de vraag om de dienst toe te voegen.
+    fn play_item(&self, item: Item, service: Option<Arc<Service>>, offer: bool) {
         let Some((all, chosen)) = self.targets() else {
             return;
         };
@@ -2437,10 +2516,15 @@ impl Window {
         }
         let title = item.title.clone();
         let mut stations = self.stations_around(&item);
+        let again = item.clone();
         background(
             move || {
-                let lead = speakers::gather(&all, &chosen)?;
-                lead.play_item(&item).map_err(|e| explain(&e))?;
+                let lead = speakers::gather(&all, &chosen).map_err(|why| (why, None))?;
+                if let Err(error) = lead.play_item(&item) {
+                    // Bij 701 en 712 ligt het aan wat de speaker nu doet, en niet aan de dienst.
+                    let refused = matches!(error, Error::Rejected(code, _) if code != 701 && code != 712);
+                    return Err((explain(&error), refused.then(|| Box::new(lead))));
+                }
                 if let Some(stations) = &mut stations
                     && let Ok(uri) = lead.current_uri()
                 {
@@ -2448,19 +2532,58 @@ impl Window {
                 }
                 Ok(stations)
             },
-            move |w, result: Result<Option<Stations>, String>| {
+            move |w, result: Result<Option<Stations>, (String, Option<Box<Renderer>>)>| {
                 w.done();
                 let result = result.map(|stations| w.state.borrow_mut().stations = stations);
                 match (result, service) {
                     (Ok(()), _) => w.say(&tf!("{title} speelt.", "{title} is playing.")),
-                    (Err(why), Some(service)) => w.say(&tf!(
+                    (Err((_, Some(lead))), Some(service)) if offer => w.offer_service(*lead, service, again),
+                    (Err((why, _)), Some(service)) => w.say(&tf!(
                         "Afspelen lukte niet: {why}. Controleer of {} ook in de Sonos-app is toegevoegd.",
                         "Playing failed: {why}. Check that {} has also been added in the Sonos app.",
                         service.name
                     )),
-                    (Err(why), None) => w.say(&tf!("Afspelen lukte niet: {why}.", "Playing failed: {why}.")),
+                    (Err((why, _)), None) => w.say(&tf!("Afspelen lukte niet: {why}.", "Playing failed: {why}.")),
                 }
                 w.poll();
+            },
+        );
+    }
+
+    /// Vraagt of een dienst aan Sonos moet worden toegevoegd, en speelt daarna `item` alsnog af.
+    fn offer_service(&self, device: Renderer, service: Arc<Service>, item: Item) {
+        let name = &service.name;
+        let question = tf!(
+            "De speaker kan dit niet afspelen. Waarschijnlijk is {name} nog niet aan je Sonos-systeem toegevoegd. \
+             Wil je {name} nu toevoegen? De dienst staat dan ook in de Sonos-app, voor iedereen in huis.",
+            "The speaker can't play this. {name} has probably not been added to your Sonos system yet. Do you want to add {name} now? The service will then also be in the Sonos app, for everyone at home."
+        );
+        if !self.ask(&tf!("{name} toevoegen", "Add {name}"), &question) {
+            return;
+        }
+        let Some(catalog) = self.catalog() else {
+            return;
+        };
+        if !self.begin() {
+            return;
+        }
+        self.say(&tf!("{name} toevoegen.", "Adding {name}."));
+        let added = Arc::clone(&service);
+        background(
+            move || catalog.add_to_sonos(&device, &added),
+            move |w, result| {
+                w.done();
+                match result {
+                    Ok(()) => {
+                        w.say(&tf!("{} is toegevoegd.", "{} has been added.", service.name));
+                        w.play_item(item, Some(service), false);
+                    }
+                    Err(why) => w.say(&tf!(
+                        "{} toevoegen lukte niet: {why}. Voeg de dienst toe in de Sonos-app.",
+                        "Adding {} failed: {why}. Add the service in the Sonos app.",
+                        service.name
+                    )),
+                }
             },
         );
     }
