@@ -391,6 +391,18 @@ impl Renderer {
         Ok(found)
     }
 
+    /// Makes the system look for new and changed music in its library folders. `false` if it was
+    /// doing that already.
+    pub fn update_library(&self) -> Result<bool> {
+        let service = self.service_at(CONTENT.0, CONTENT.1)?;
+        let answer = self.send(&service, "GetShareIndexInProgress", "", &[])?;
+        if answer.get("IsIndexing").is_some_and(|v| v.trim() == "1") {
+            return Ok(false);
+        }
+        self.send(&service, "RefreshShareIndex", "", &[("AlbumArtistDisplayOption", String::new())])?;
+        Ok(true)
+    }
+
     /// Plays something from a source on this speaker's group, of which it must be the coordinator.
     /// Anything but a stream replaces the queue.
     pub fn play_item(&self, item: &Item) -> Result<()> {
