@@ -26,6 +26,8 @@ pub const QUEUE: &str = "Q:0";
 /// What an error says when the queue isn't what it was when it was listed.
 pub const QUEUE_CHANGED: &str = "the queue has changed";
 
+pub mod alarms;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Member {
     pub uuid: String,
