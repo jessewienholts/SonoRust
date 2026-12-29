@@ -191,6 +191,17 @@ impl Renderer {
         xml::group_members(answer.get("ZoneGroupState")?).ok()
     }
 
+    /// The device description of a Sonos speaker, as elements.
+    pub(crate) fn description(&self) -> Result<Vec<xml::Node>> {
+        let place = self.transport.url.join("/xml/device_description.xml");
+        let place = place.map_err(|_| Error::Invalid("a bad address".into()))?;
+        let response = self.agent.get(place.as_str()).call().map_err(|e| network(&e))?;
+        if !response.status().is_success() {
+            return Err(Error::Invalid(format!("the description gave HTTP {}", response.status().as_u16())));
+        }
+        elements(&read(response, DESCRIPTION_LIMIT)?)
+    }
+
     /// A service at a fixed place on this player, for those its description lists under a sub-device.
     pub(crate) fn service_at(&self, kind: &str, path: &str) -> Result<Service> {
         let url = self.transport.url.join(path).map_err(|_| Error::Invalid("a bad control address".into()))?;

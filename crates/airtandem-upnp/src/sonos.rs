@@ -70,6 +70,8 @@ pub struct System {
     pub vanished: Vec<String>,
 }
 
+pub mod room;
+
 /// Something in a source: a folder to open, or something to play.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Item {
