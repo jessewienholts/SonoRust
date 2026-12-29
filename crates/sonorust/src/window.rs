@@ -817,7 +817,8 @@ impl Window {
                 return;
             }
             state.polling = true;
-            let devices: Vec<Renderer> = state.speakers.iter().map(|s| s.device.clone()).collect();
+            let (on, off): (Vec<&Speaker>, Vec<&Speaker>) = state.speakers.iter().partition(|s| s.online);
+            let devices: Vec<Renderer> = on.into_iter().chain(off).map(|s| s.device.clone()).collect();
             (devices, state.live.as_ref().map(Live::check), state.live.as_ref().is_none_or(Live::is_capturing))
         };
         background(
@@ -827,7 +828,10 @@ impl Window {
                 if w.state.borrow().busy {
                     return;
                 }
-                w.show_speakers(found, false);
+                // Als niets antwoordt ligt het netwerk er even uit. Dan blijft staan wat er stond.
+                if !found.is_empty() {
+                    w.show_speakers(found, false);
+                }
                 let same = w.state.borrow().live.as_ref().map(|l| l.check().1) == stream.map(|s| s.1);
                 if !plays && same {
                     let ended = w.state.borrow_mut().live.take();
@@ -843,9 +847,11 @@ impl Window {
 
     fn show_speakers(&self, mut found: Vec<Speaker>, new: bool) {
         let selected = self.speakers.get_selection();
+        let old = self.selected_speaker().map(|i| self.state.borrow().speakers[i].id().to_owned());
+        let place = found.iter().position(|s| Some(s.id()) == old.as_deref()).map(|i| i as u32);
         {
             let mut state = self.state.borrow_mut();
-            for speaker in &mut found {
+            for speaker in found.iter_mut().filter(|s| s.online) {
                 let recent = state.touched.get(speaker.id()).is_some_and(|t| t.elapsed() < SETTLE);
                 if let Some(old) = state.speakers.iter().find(|s| s.id() == speaker.id())
                     && (recent || speaker.volume.is_none())
@@ -879,9 +885,11 @@ impl Window {
             for row in &rows {
                 self.speakers.append(row);
             }
-            if !rows.is_empty() {
-                self.speakers.set_selection(selected.unwrap_or(0).min(rows.len() as u32 - 1), true);
-            }
+        }
+        // Een speaker die erbij komt schuift de rest op. De selectie blijft op dezelfde speaker.
+        let place = place.or(selected).unwrap_or(0);
+        if !rows.is_empty() && self.speakers.get_selection() != Some(place) {
+            self.speakers.set_selection(place.min(rows.len() as u32 - 1), true);
         }
         self.show_volume();
         self.load_rates();
@@ -1016,7 +1024,11 @@ impl Window {
                     s.device.name,
                     if chosen { t!("gekozen", "chosen") } else { t!("niet gekozen", "not chosen") }
                 );
-                if let Some(volume) = s.volume {
+                if !s.online {
+                    row += t!(", niet bereikbaar", ", can't be reached");
+                } else if s.fixed {
+                    row += t!(", vast volume", ", fixed volume");
+                } else if let Some(volume) = s.volume {
                     row += &format!(", volume {volume}");
                 }
                 if s.playing {
@@ -1080,7 +1092,10 @@ impl Window {
     }
 
     fn show_volume(&self) {
-        let volume = self.selected_speaker().and_then(|i| self.state.borrow().speakers[i].volume);
+        let volume = self.selected_speaker().and_then(|i| {
+            let speaker = &self.state.borrow().speakers[i];
+            speaker.volume.filter(|_| !speaker.fixed)
+        });
         self.volume.enable(volume.is_some());
         if let Some(volume) = volume
             && self.volume.value() != i32::from(volume)
@@ -1109,11 +1124,16 @@ impl Window {
             self.say(t!("Selecteer eerst een speaker.", "Select a speaker first."));
             return;
         };
-        let (name, volume) = {
-            let state = self.state.borrow();
-            (state.speakers[index].device.name.clone(), state.speakers[index].volume)
+        let (name, volume, fixed) = {
+            let speaker = &self.state.borrow().speakers[index];
+            (speaker.device.name.clone(), speaker.volume, speaker.fixed)
         };
+        if fixed {
+            self.say(&tf!("{name} heeft een vast volume.", "{name} has a fixed volume."));
+            return;
+        }
         let Some(volume) = volume else {
+            self.say(&tf!("Het volume van {name} is niet te lezen.", "The volume of {name} can't be read."));
             return;
         };
         let volume = (i16::from(volume) + by).clamp(0, 100) as u8;
@@ -1144,10 +1164,17 @@ impl Window {
             self.say(t!("Selecteer eerst een speaker.", "Select a speaker first."));
             return;
         };
+        let (device, online) = {
+            let speaker = &self.state.borrow().speakers[index];
+            (speaker.device.clone(), speaker.online)
+        };
+        if !online {
+            self.say(&tf!("{} is niet bereikbaar.", "{} can't be reached.", device.name));
+            return;
+        }
         if !self.begin() {
             return;
         }
-        let device = self.state.borrow().speakers[index].device.clone();
         background(
             move || {
                 let found: Vec<(Setting, i32)> =
@@ -1251,18 +1278,27 @@ impl Window {
         dialog.destroy();
     }
 
-    /// De speakers en welke gekozen zijn, of een melding dat er nog geen gekozen is.
+    /// De speakers en welke gekozen zijn, of een melding dat er nog geen gekozen is. Een gekozen
+    /// speaker die niet bereikbaar is houdt de rest niet tegen.
     fn targets(&self) -> Option<(Vec<Speaker>, Vec<String>)> {
-        let state = self.state.borrow();
-        let found = (!state.chosen.is_empty()).then(|| (state.speakers.clone(), state.chosen.clone()));
-        drop(state);
-        if found.is_none() {
-            self.say(t!(
+        let (speakers, chosen) = {
+            let state = self.state.borrow();
+            (state.speakers.clone(), state.chosen.clone())
+        };
+        let ready: Vec<String> =
+            chosen.iter().filter(|c| speakers.iter().any(|s| s.online && s.id() == *c)).cloned().collect();
+        if !ready.is_empty() {
+            return Some((speakers, ready));
+        }
+        self.say(if chosen.is_empty() {
+            t!(
                 "Kies eerst een speaker in de lijst Speakers, met de spatiebalk.",
                 "Choose a speaker in the Speakers list first, with the space bar."
-            ));
-        }
-        found
+            )
+        } else {
+            t!("De gekozen speakers zijn niet bereikbaar.", "The chosen speakers can't be reached.")
+        });
+        None
     }
 
     fn transport(&self, action: i32) {
@@ -1377,7 +1413,7 @@ impl Window {
 
     /// Haalt op welke muziekdiensten er zijn, en zet ze bij de bronnen.
     fn load_services(&self) {
-        let device = self.state.borrow().speakers.first().map(|s| s.device.clone());
+        let device = self.state.borrow().speakers.iter().find(|s| s.online).map(|s| s.device.clone());
         let Some(device) = device else {
             return;
         };
@@ -1456,7 +1492,7 @@ impl Window {
     }
 
     fn any_speaker(&self) -> Option<Renderer> {
-        let found = self.state.borrow().speakers.first().map(|s| s.device.clone());
+        let found = self.state.borrow().speakers.iter().find(|s| s.online).map(|s| s.device.clone());
         if found.is_none() {
             self.say(t!("Er zijn nog geen speakers gevonden.", "No speakers have been found yet."));
         }
