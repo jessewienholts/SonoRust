@@ -177,12 +177,18 @@ fn parse_list(text: &str) -> Vec<Stream> {
     if lines().any(|l| l.eq_ignore_ascii_case("[playlist]")) {
         let fields: BTreeMap<String, &str> =
             lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_lowercase(), v.trim())).collect();
-        let mut numbers: Vec<u32> =
-            fields.keys().filter_map(|k| k.strip_prefix("file")).filter_map(|n| n.parse().ok()).collect();
-        numbers.sort_unstable();
-        for number in numbers {
-            let title = fields.get(&format!("title{number}")).copied().unwrap_or_default();
-            add(title, fields[&format!("file{number}")]);
+        // Het nummer kan ook als `File01` geschreven zijn, met de titel op dezelfde manier.
+        let mut files: Vec<(u32, &str, &str)> = fields
+            .iter()
+            .filter_map(|(key, url)| {
+                let number = key.strip_prefix("file")?;
+                let title = fields.get(&format!("title{number}")).copied().unwrap_or_default();
+                Some((number.parse().ok()?, title, *url))
+            })
+            .collect();
+        files.sort_by_key(|(number, ..)| *number);
+        for (_, title, url) in files {
+            add(title, url);
         }
     } else {
         let mut title = "";
@@ -250,6 +256,8 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert_eq!(found[0], Stream { title: "Een".into(), url: "http://a.nl/1".into() });
         assert_eq!(found[1], Stream { title: "c.nl".into(), url: "https://c.nl/x?y=z".into() });
+        let padded = parse_list("[playlist]\nFile02=http://b.nl/2\nFile01=http://a.nl/1\nTitle01=Een\n");
+        assert_eq!(padded.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Een", "b.nl"]);
         let m3u = "#EXTM3U\n#EXTINF:-1,Zender, live\nhttp://a.nl/live\nC:\\muziek\\lied.mp3\n";
         assert_eq!(parse_list(m3u), [Stream { title: "Zender, live".into(), url: "http://a.nl/live".into() }]);
         assert!(parse_list("<html>").is_empty());

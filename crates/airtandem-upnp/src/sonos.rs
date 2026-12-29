@@ -324,8 +324,12 @@ impl Renderer {
         self.av("BecomeCoordinatorOfStandaloneGroup", &[]).map(drop)
     }
 
+    /// Pauses, or stops what can't be paused, such as some radio.
     pub fn pause(&self) -> Result<()> {
-        self.av("Pause", &[]).map(drop)
+        match self.av("Pause", &[]) {
+            Err(Error::Rejected(..)) => self.stop(),
+            result => result.map(drop),
+        }
     }
 
     pub fn next_track(&self) -> Result<()> {
@@ -338,6 +342,23 @@ impl Renderer {
 
     /// Part of what's in a source, from `start`, and how many things it holds altogether.
     pub fn browse(&self, id: &str, start: usize) -> Result<(Vec<Item>, usize)> {
+        self.browse_part(id, start, PAGE)
+    }
+
+    /// Everything in a source. Only for those that are never very long.
+    pub fn browse_all(&self, id: &str) -> Result<Vec<Item>> {
+        let (mut items, total) = self.browse(id, 0)?;
+        while items.len() < total {
+            let more = self.browse(id, items.len())?.0;
+            if more.is_empty() {
+                break;
+            }
+            items.extend(more);
+        }
+        Ok(items)
+    }
+
+    fn browse_part(&self, id: &str, start: usize, count: usize) -> Result<(Vec<Item>, usize)> {
         let answer = self.send(
             &self.service_at(CONTENT.0, CONTENT.1)?,
             "Browse",
@@ -347,7 +368,7 @@ impl Renderer {
                 ("BrowseFlag", "BrowseDirectChildren".to_owned()),
                 ("Filter", "*".to_owned()),
                 ("StartingIndex", start.to_string()),
-                ("RequestedCount", PAGE.to_string()),
+                ("RequestedCount", count.to_string()),
                 ("SortCriteria", String::new()),
             ],
         )?;
@@ -361,7 +382,7 @@ impl Renderer {
         if !item.can_play() {
             return Err(Error::Invalid("there is nothing to play in it".into()));
         }
-        if self.browse(FAVOURITES, 0)?.0.iter().any(|f| same_source(&item.uri, &f.uri)) {
+        if self.browse_all(FAVOURITES)?.iter().any(|f| same_source(&item.uri, &f.uri)) {
             return Ok(false);
         }
         let args = [("ContainerID", FAVOURITES.to_owned()), ("Elements", favourite(item, from))];
@@ -371,7 +392,7 @@ impl Renderer {
 
     /// Removes a favourite, if it is still the one it was when it was listed.
     pub fn remove_favourite(&self, item: &Item) -> Result<()> {
-        let now = self.browse(FAVOURITES, 0)?.0;
+        let now = self.browse_all(FAVOURITES)?;
         if !now.iter().any(|f| f.id == item.id && f.title == item.title && f.uri == item.uri) {
             return Err(Error::Invalid(FAVOURITE_CHANGED.into()));
         }
@@ -402,14 +423,25 @@ impl Renderer {
             self.set_uri(&item.uri, &metadata)?;
             return self.play();
         }
-        self.av("RemoveAllTracksFromQueue", &[])?;
-        self.add_to_queue(item)?;
+        // Added before the old queue goes, so nothing is lost if the speaker refuses it.
+        let first = self.add_to_queue(item)?;
+        let cleared = first <= 1 || self.remove_first(first - 1).is_ok();
         self.set_uri(&format!("x-rincon-queue:{}#0", self.uuid()), "")?;
+        if !cleared {
+            self.av("Seek", &[("Unit", "TRACK_NR".to_owned()), ("Target", first.to_string())])?;
+        }
         self.play()
     }
 
-    fn add_to_queue(&self, item: &Item) -> Result<()> {
-        self.av(
+    fn remove_first(&self, count: usize) -> Result<()> {
+        let args = [("UpdateID", "0".to_owned()), ("StartingIndex", "1".to_owned())];
+        let args = [&args[..], &[("NumberOfTracks", count.to_string())]].concat();
+        self.av("RemoveTrackRangeFromQueue", &args).map(drop)
+    }
+
+    /// Adds something to the end of the queue, and returns the number its first track got, from 1.
+    fn add_to_queue(&self, item: &Item) -> Result<usize> {
+        let answer = self.av(
             "AddURIToQueue",
             &[
                 ("EnqueuedURI", item.uri.clone()),
@@ -417,8 +449,8 @@ impl Renderer {
                 ("DesiredFirstTrackNumberEnqueued", "0".to_owned()),
                 ("EnqueueAsNext", "0".to_owned()),
             ],
-        )
-        .map(drop)
+        )?;
+        Ok(answer.get("FirstTrackNumberEnqueued").and_then(|n| n.trim().parse().ok()).unwrap_or(1))
     }
 
     /// Adds something to the end of the queue. Streams can't be queued.
@@ -426,7 +458,7 @@ impl Renderer {
         if !item.can_play() || item.is_stream() {
             return Err(Error::Invalid("it can't go in a queue".into()));
         }
-        self.add_to_queue(item)
+        self.add_to_queue(item).map(drop)
     }
 
     /// The address of what this speaker was told to play, or empty if nothing.
@@ -462,7 +494,7 @@ impl Renderer {
 
     /// Fails if the queue changed, so that `number` isn't the track it was when it was listed.
     fn check_queue(&self, number: usize, uri: &str) -> Result<()> {
-        let found = self.browse(QUEUE, number.saturating_sub(1))?.0;
+        let found = self.browse_part(QUEUE, number.saturating_sub(1), 1)?.0;
         match found.first() {
             Some(item) if item.uri == uri => Ok(()),
             _ => Err(Error::Invalid(QUEUE_CHANGED.into())),

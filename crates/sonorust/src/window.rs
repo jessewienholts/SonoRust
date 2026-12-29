@@ -290,6 +290,15 @@ fn count(number: usize, one: &str, many: &str) -> String {
     if number == 1 { format!("1 {one}") } else { format!("{number} {many}") }
 }
 
+/// "A, B en C".
+fn list_names(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [start @ .., last] => tf!("{} en {last}", "{} and {last}", start.join(", ")),
+    }
+}
+
 /// Waar in gezocht wordt.
 #[derive(Clone)]
 enum Scope {
@@ -901,7 +910,7 @@ impl Window {
             .filter_map(|lead| {
                 let members = state.speakers.iter().filter(|s| s.coordinator == lead.id());
                 let names: Vec<&str> = members.map(|s| s.device.name.as_str()).collect();
-                Some((names.join(t!(" en ", " and ")), lead.now.clone()?))
+                Some((list_names(&names), lead.now.clone()?))
             })
             .collect()
     }
@@ -1032,7 +1041,7 @@ impl Window {
                         &tf!(", batterij {} procent, {charging}", ", battery {} percent, {charging}", battery.percent);
                 }
                 if !mates.is_empty() {
-                    row += &tf!(", samen met {}", ", together with {}", mates.join(t!(" en ", " and ")));
+                    row += &tf!(", samen met {}", ", together with {}", list_names(&mates));
                 }
                 row
             })
@@ -1281,8 +1290,10 @@ impl Window {
                 leads.sort_unstable();
                 leads.dedup();
                 let leads: Vec<&Renderer> = all.iter().filter(|s| leads.contains(&s.id())).map(|s| &s.device).collect();
-                let pausing =
-                    action == ID_PLAY && leads.iter().any(|l| l.state().is_ok_and(|s| s == TransportState::Playing));
+                let on = |lead: &Renderer| {
+                    lead.state().map(|s| matches!(s, TransportState::Playing | TransportState::Transitioning))
+                };
+                let pausing = action == ID_PLAY && leads.iter().any(|l| on(l).unwrap_or(false));
                 if let Some(mut stations) = stations {
                     let on_radio: Vec<&&Renderer> =
                         leads.iter().filter(|l| l.current_uri().is_ok_and(|uri| uri == stations.uri)).collect();
@@ -1312,23 +1323,27 @@ impl Window {
                     return speakers::resume(&all, &chosen, last.as_deref())
                         .map(|()| (t!("Speelt.", "Playing.").to_owned(), None));
                 }
+                // Gaat het bij de ene groep mis, dan moet de andere het nog wel doen.
+                let mut trouble = None;
                 for lead in leads {
-                    match action {
+                    let result = match action {
                         ID_NEXT => lead.next_track(),
                         ID_PREVIOUS => lead.previous_track(),
-                        _ => match lead.state() {
-                            Ok(TransportState::Playing) => lead.pause(),
-                            other => other.map(drop),
-                        },
+                        _ => on(lead).and_then(|on| if on { lead.pause() } else { Ok(()) }),
+                    };
+                    if let Err(error) = result {
+                        trouble.get_or_insert(match error {
+                            Error::Rejected(..) if action != ID_PLAY => t!(
+                                "bij wat er nu speelt is er geen vorige of volgende",
+                                "there is no previous or next with what is playing now"
+                            )
+                            .to_owned(),
+                            e => explain(&e),
+                        });
                     }
-                    .map_err(|e| match e {
-                        Error::Rejected(..) if action != ID_PLAY => t!(
-                            "bij wat er nu speelt is er geen vorige of volgende",
-                            "there is no previous or next with what is playing now"
-                        )
-                        .to_owned(),
-                        e => explain(&e),
-                    })?;
+                }
+                if let Some(why) = trouble {
+                    return Err(why);
                 }
                 let message = match action {
                     ID_NEXT => t!("Volgende.", "Next."),
@@ -1566,8 +1581,13 @@ impl Window {
             Place::Sonos(id) if self.state.borrow().levels.len() == 1 => Some(id.clone()),
             _ => None,
         };
+        let depth = self.state.borrow().levels.len();
         self.fetch(place, 0, move |w, result| {
             w.done();
+            // Wie intussen terugging of iets anders opende, hoeft deze map niet meer.
+            if w.state.borrow().levels.len() != depth {
+                return;
+            }
             match (result, kept) {
                 (Ok((things, _)), _) if things.is_empty() => w.say(&tf!("{title} is leeg.", "{title} is empty.")),
                 (Ok((things, total)), place) => {
@@ -1636,9 +1656,10 @@ impl Window {
         };
         match title {
             Some(title) => {
-                self.show_level();
                 if self.state.borrow().levels.len() == 1 {
                     self.refresh_home();
+                } else {
+                    self.show_level();
                 }
                 self.say(&title);
             }
@@ -1823,7 +1844,15 @@ impl Window {
     fn show_pins(&self) {
         self.refresh_home();
         // In Alle muziekdiensten staat er ook bij wat vast staat.
-        if self.state.borrow().levels.len() > 1 {
+        let deeper = {
+            let mut state = self.state.borrow_mut();
+            let deeper = state.levels.len() > 1;
+            if let (true, Some(level), Some(index)) = (deeper, state.levels.last_mut(), self.sources.get_selection()) {
+                level.selected = index;
+            }
+            deeper
+        };
+        if deeper {
             self.show_level();
         }
     }
@@ -1912,7 +1941,7 @@ impl Window {
             move || {
                 let (item, from) = what()?;
                 let added = device.add_favourite(&item, &from).map_err(|e| explain(&e))?;
-                Ok((item.title, added, device.browse(FAVOURITES, 0).ok()))
+                Ok((item.title, added, device.browse_all(FAVOURITES).ok()))
             },
             |w, result: Result<_, String>| {
                 w.done();
@@ -1959,7 +1988,7 @@ impl Window {
         background(
             move || {
                 device.remove_favourite(&item).map_err(|e| explain(&e))?;
-                Ok((item.title, device.browse(FAVOURITES, 0).ok()))
+                Ok((item.title, device.browse_all(FAVOURITES).ok()))
             },
             |w, result: Result<_, String>| {
                 w.done();
@@ -1975,8 +2004,8 @@ impl Window {
     }
 
     /// Werkt de map met favorieten bij als die open is, met behoud van de plek in de lijst.
-    fn refresh_favourites(&self, list: Option<(Vec<Item>, usize)>) {
-        let Some((items, total)) = list else {
+    fn refresh_favourites(&self, list: Option<Vec<Item>>) {
+        let Some(items) = list else {
             return;
         };
         let on_top = {
@@ -1988,7 +2017,7 @@ impl Window {
             };
             let level = &mut state.levels[place];
             level.things = items.into_iter().map(Thing::Sonos).collect();
-            level.total = total;
+            level.total = level.things.len();
             if place == last {
                 level.selected = self.sources.get_selection().unwrap_or(0);
             }
@@ -2064,8 +2093,7 @@ impl Window {
             move || catalog.finish_login(&name, &login, current),
             move |w, result| match result {
                 Ok(()) => {
-                    w.refresh_home();
-                    w.show_level();
+                    w.show_pins();
                     w.say(&tf!(
                         "Je bent ingelogd bij {}. Open de dienst bij Bronnen.",
                         "You are signed in to {}. Open the service in Sources.",
@@ -2087,7 +2115,7 @@ impl Window {
         match self.selected_thing() {
             Some(Some(Thing::Service(service) | Thing::In(service, _))) if service.is_linked() => {
                 service.log_out();
-                self.refresh_home();
+                self.show_pins();
                 self.say(&tf!("Uitgelogd bij {}.", "Signed out of {}.", service.name));
             }
             _ => self.say(t!(
@@ -2632,6 +2660,13 @@ mod tests {
         assert_eq!(item_row(&track), "X, Y");
         let service = Item { title: "X".into(), ..Item::default() };
         assert_eq!(item_row(&service), "X, alleen te openen in de Sonos-app");
+    }
+
+    #[test]
+    fn names_read_as_a_sentence() {
+        assert_eq!(list_names(&["A"]), "A");
+        assert_eq!(list_names(&["A", "B"]), "A en B");
+        assert_eq!(list_names(&["A", "B", "C"]), "A, B en C");
     }
 
     #[test]
