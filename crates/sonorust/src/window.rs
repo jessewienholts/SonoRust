@@ -51,6 +51,13 @@ const ID_SETTINGS: i32 = 10_017;
 const ID_LOG_OUT: i32 = 10_018;
 const ID_QUEUE: i32 = 10_019;
 const ID_ENQUEUE: i32 = 10_020;
+const ID_PLAY_NEXT: i32 = 10_301;
+const ID_MOVE_UP: i32 = 10_302;
+const ID_MOVE_DOWN: i32 = 10_303;
+const ID_CLEAR_QUEUE: i32 = 10_304;
+const ID_SAVE_QUEUE: i32 = 10_305;
+const ID_ADD_TO_PLAYLIST: i32 = 10_306;
+const ID_RENAME: i32 = 10_307;
 const ID_REMOVE: i32 = 10_021;
 const ID_SHUFFLE: i32 = 10_022;
 const ID_OPEN_FILE: i32 = 10_023;
@@ -68,6 +75,8 @@ const KEEP_APP: Duration = Duration::from_secs(30);
 /// Zo lang na een eigen wijziging telt het volume dat de speaker meldt niet.
 const SETTLE: Duration = Duration::from_secs(4);
 
+mod lists;
+
 fn paused() -> &'static str {
     t!("Gepauzeerd.", "Paused.")
 }
@@ -79,7 +88,7 @@ Control+Enter speelt een hele map af. Control+Shift+Enter zet iets achteraan in 
 Muziekdiensten vastzetten: Control+K zet een dienst vast bovenaan de bronnen, of haalt hem er weer uit. \
 Dat kan ook in Alle muziekdiensten. Delete haalt een dienst uit de bronnen. Zoeken in al je bronnen gebruikt dezelfde diensten.\n\n\
 Sonos-favorieten: Control+D zet wat je geselecteerd hebt bij je favorieten, Control+Shift+D wat er nu speelt. \
-Delete haalt in de map Sonos-favorieten een favoriet weg. Elke Sonos-app ziet dezelfde favorieten.\n\n\
+Delete haalt in de map Sonos-favorieten een favoriet weg, F2 wijzigt de naam. Elke Sonos-app ziet dezelfde favorieten.\n\n\
 Radiostreams: Control+O opent een PLS- of M3U-bestand, Control+L een internetadres. Ze komen in de map Mijn radiostreams. Delete haalt een stream daar weg.\n\n\
 Wachtrij: Control+4 toont wat er klaarstaat op de gekozen speakers. Enter start een nummer, Delete haalt het weg.\n\n\
 Speakers: wat speelt wordt vanzelf gekozen, en speelt er niets, dan alle speakers. Spatie kiest een speaker of laat hem los. \
@@ -91,6 +100,11 @@ Control+omhoog en Control+omlaag: volume van de geselecteerde speaker\nControl+S
 Control+S: stream starten of stoppen\nF5: opnieuw zoeken naar speakers en ze weer vanzelf laten kiezen\nF1: deze uitleg\n\n\
 Geluid van deze pc: de lijst toont vanzelf de apps die geluid maken. Tijdens een stream klinkt de app alleen op de speakers. \
 Je schermlezer blijft altijd op de pc.\n\n\
+Wachtrij wijzigen: Alt+omhoog en Alt+omlaag verplaatsen een nummer. Control+Shift+N speelt iets uit de bronnen na het huidige nummer. \
+In het menu Wachtrij kun je de wachtrij leegmaken of bewaren als afspeellijst.\n\n\
+Sonos-afspeellijsten: Control+Shift+L zet wat je geselecteerd hebt in een afspeellijst, ook in een nieuwe. \
+In een geopende afspeellijst werken Delete, Alt+omhoog en Alt+omlaag zoals in de wachtrij. \
+In de map Sonos-afspeellijsten verwijdert Delete een hele lijst en wijzigt F2 de naam.\n\n\
 Afspelen uit een bron vervangt de wachtrij van de speaker. Radio laat de wachtrij staan. \
 Bij radio starten vorige en volgende de zender ervoor of erna uit de lijst waaruit je de zender startte.",
         "Sources: Enter opens a folder or plays something. Backspace goes back. \
@@ -98,7 +112,7 @@ Control+Enter plays a whole folder. Control+Shift+Enter adds something to the en
 Pinning music services: Control+K pins a service at the top of the sources, or takes it out again. \
 This also works in All music services. Delete takes a service out of the sources. Searching all your sources uses the same services.\n\n\
 Sonos favorites: Control+D adds what you have selected to your favorites, Control+Shift+D what is playing now. \
-In the Sonos favorites folder, Delete removes a favorite. Every Sonos app sees the same favorites.\n\n\
+In the Sonos favorites folder, Delete removes a favorite and F2 renames it. Every Sonos app sees the same favorites.\n\n\
 Radio streams: Control+O opens a PLS or M3U file, Control+L an internet address. They go in the My radio streams folder. Delete removes a stream there.\n\n\
 Queue: Control+4 shows what is lined up on the chosen speakers. Enter starts a track, Delete removes it.\n\n\
 Speakers: what is playing is chosen automatically, and if nothing is playing, all speakers are. Space chooses a speaker or releases it. \
@@ -110,6 +124,11 @@ Control+Up and Control+Down: volume of the selected speaker\nControl+Shift+Up an
 Control+S: start or stop the stream\nF5: search for speakers again and let them be chosen automatically\nF1: this help\n\n\
 Sound from this PC: the list shows the apps that make sound by itself. During a stream the app is only heard on the speakers. \
 Your screen reader always stays on the PC.\n\n\
+Changing the queue: Alt+Up and Alt+Down move a track. Control+Shift+N plays something from the sources after the current track. \
+The Queue menu lets you clear the queue or save it as a playlist.\n\n\
+Sonos playlists: Control+Shift+L adds what you have selected to a playlist, or to a new one. \
+In an open playlist, Delete, Alt+Up and Alt+Down work as they do in the queue. \
+In the Sonos playlists folder, Delete deletes a whole playlist and F2 renames it.\n\n\
 Playing from a source replaces the speaker's queue. Radio leaves the queue as it is. \
 With radio, previous and next start the station before or after it in the list you started it from."
     )
@@ -500,6 +519,25 @@ fn menu_bar() -> MenuBar {
         ItemKind::Normal,
     );
     item(&play, ID_EXIT, t!("Afsluiten", "Exit"), "Alt+F4");
+    let queue = Menu::builder().build();
+    item(&queue, ID_PLAY_NEXT, t!("Selectie hierna afspelen", "Play selection next"), "Ctrl+Shift+N");
+    // Alt met een pijl opent elders een keuzelijst, dus die toetsen werken alleen in de bronnen.
+    queue.append(ID_MOVE_UP, t!("Nummer omhoog", "Move track up"), "", ItemKind::Normal);
+    queue.append(ID_MOVE_DOWN, t!("Nummer omlaag", "Move track down"), "", ItemKind::Normal);
+    queue.append(ID_CLEAR_QUEUE, t!("Wachtrij leegmaken...", "Clear queue..."), "", ItemKind::Normal);
+    queue.append(
+        ID_SAVE_QUEUE,
+        t!("Wachtrij bewaren als afspeellijst...", "Save queue as playlist..."),
+        "",
+        ItemKind::Normal,
+    );
+    item(
+        &queue,
+        ID_ADD_TO_PLAYLIST,
+        t!("Selectie toevoegen aan afspeellijst...", "Add selection to playlist..."),
+        "Ctrl+Shift+L",
+    );
+    item(&queue, ID_RENAME, t!("Naam wijzigen...", "Rename..."), "F2");
     let speakers = Menu::builder().build();
     speakers.append(ID_CHOOSE, t!("Speaker kiezen of loslaten", "Choose or release speaker"), "", ItemKind::Normal);
     item(&speakers, ID_LOUDER, t!("Harder", "Louder"), "Ctrl+Up");
@@ -519,6 +557,7 @@ fn menu_bar() -> MenuBar {
     item(&help, ID_KEYS, t!("Sneltoetsen", "Keyboard shortcuts"), "F1");
     MenuBar::builder()
         .append(play, t!("&Afspelen", "&Playback"))
+        .append(queue, t!("&Wachtrij", "&Queue"))
         .append(speakers, "&Speakers")
         .append(go, t!("&Ga naar", "&Go to"))
         .append(help, "&Help")
@@ -660,6 +699,19 @@ impl Window {
         self.sources.on_item_double_clicked(|_| with_window(|w| w.open_selected()));
         // CHAR_HOOK in plaats van KEY_DOWN: Enter wordt anders al verbruikt door de dialoognavigatie.
         self.sources.bind_internal(EventType::CHAR_HOOK, |event| {
+            if event.alt_down() && !event.control_down() && !event.shift_down() {
+                let down = match event.get_key_code().unwrap_or(0) {
+                    WXK_UP => false,
+                    WXK_DOWN => true,
+                    _ => {
+                        event.skip(true);
+                        return;
+                    }
+                };
+                with_window(|w| w.move_selected(down));
+                event.skip(false);
+                return;
+            }
             on_key(event, |code| match code {
                 WXK_RETURN | WXK_NUMPAD_ENTER => Some(Window::open_selected),
                 WXK_BACK => Some(Window::go_back),
@@ -720,6 +772,13 @@ impl Window {
             ID_LOG_OUT => self.log_out(),
             ID_QUEUE => self.open_queue(),
             ID_ENQUEUE => self.enqueue_selected(),
+            ID_PLAY_NEXT => self.play_next(),
+            ID_MOVE_UP => self.move_selected(false),
+            ID_MOVE_DOWN => self.move_selected(true),
+            ID_CLEAR_QUEUE => self.clear_queue(),
+            ID_SAVE_QUEUE => self.save_queue(),
+            ID_ADD_TO_PLAYLIST => self.add_to_playlist(),
+            ID_RENAME => self.rename_selected(),
             ID_REMOVE => self.remove_selected(),
             ID_OPEN_SOURCE => self.open_selected(),
             ID_PIN => self.toggle_pin(),
@@ -1764,6 +1823,9 @@ impl Window {
             }
             return;
         }
+        if self.remove_from_playlists() {
+            return;
+        }
         let in_streams = matches!(self.state.borrow().levels.last().map(|l| &l.place), Some(Place::Streams));
         let (true, Some(Some(Thing::Sonos(item)))) = (in_streams, self.selected_thing()) else {
             self.remove_queued();
@@ -2311,7 +2373,7 @@ impl Window {
         let (Some(Some(Thing::Queued(item))), Some((lead, number))) = (self.selected_thing(), self.queue_place())
         else {
             self.say(
-                t!("Hier valt niets te verwijderen. Dat kan in de wachtrij, in Mijn radiostreams en in Sonos-favorieten.", "There is nothing to remove here. You can remove things in the queue, in My radio streams and in Sonos favorites."),
+                t!("Hier valt niets te verwijderen. Dat kan in de wachtrij, in Mijn radiostreams, in Sonos-favorieten en in Sonos-afspeellijsten.", "There is nothing to remove here. You can remove things in the queue, in My radio streams, in Sonos favorites and in Sonos playlists."),
             );
             return;
         };
