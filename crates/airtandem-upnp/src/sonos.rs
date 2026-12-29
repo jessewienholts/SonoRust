@@ -30,6 +30,8 @@ pub const QUEUE_CHANGED: &str = "the queue has changed";
 pub struct Member {
     pub uuid: String,
     pub name: String,
+    /// Where its description is.
+    pub location: String,
     /// Only on speakers that have one.
     pub battery: Option<Battery>,
 }
@@ -50,12 +52,24 @@ fn parse_battery(info: &str) -> Option<Battery> {
 /// What an error says when a favourite isn't what it was when it was listed.
 pub const FAVOURITE_CHANGED: &str = "the favourites have changed";
 
+pub mod inputs;
+
 /// Speakers that play the same thing in step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     /// The speaker that takes playback commands for the group.
     pub coordinator: String,
     pub members: Vec<Member>,
+}
+
+/// Every speaker a Sonos system knows of.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct System {
+    pub groups: Vec<Group>,
+    /// Speakers that are part of another, such as the second of a stereo pair.
+    pub hidden: Vec<String>,
+    /// Speakers that were there, but have been switched off or lost.
+    pub vanished: Vec<String>,
 }
 
 /// Something in a source: a folder to open, or something to play.
@@ -176,23 +190,26 @@ pub fn tags(xml: &str) -> Result<Vec<(String, HashMap<String, String>)>> {
     }
 }
 
-fn parse_groups(xml: &str) -> Result<Vec<Group>> {
-    let mut groups: Vec<Group> = Vec::new();
+fn parse_system(xml: &str) -> Result<System> {
+    let mut system = System::default();
     for (name, mut attributes) in tags(xml)? {
         let mut take = |key: &str| attributes.remove(key).unwrap_or_default();
         match name.as_str() {
-            "ZoneGroup" => groups.push(Group { coordinator: take("Coordinator"), members: Vec::new() }),
+            "ZoneGroup" => system.groups.push(Group { coordinator: take("Coordinator"), members: Vec::new() }),
             "ZoneGroupMember" if take("Invisible") != "1" => {
-                if let Some(group) = groups.last_mut() {
+                if let Some(group) = system.groups.last_mut() {
                     let battery = parse_battery(&take("MoreInfo"));
-                    group.members.push(Member { uuid: take("UUID"), name: take("ZoneName"), battery });
+                    let (uuid, name, location) = (take("UUID"), take("ZoneName"), take("Location"));
+                    group.members.push(Member { uuid, name, location, battery });
                 }
             }
+            "ZoneGroupMember" | "Satellite" => system.hidden.push(take("UUID")),
+            "Device" => system.vanished.push(take("UUID")),
             _ => {}
         }
     }
-    groups.retain(|g| !g.members.is_empty());
-    Ok(groups)
+    system.groups.retain(|g| !g.members.is_empty());
+    Ok(system)
 }
 
 fn parse_items(didl: &str) -> Result<Vec<Item>> {
@@ -272,8 +289,20 @@ fn describe(item: &Item) -> String {
 impl Renderer {
     /// How the speakers in this one's system are grouped now.
     pub fn groups(&self) -> Result<Vec<Group>> {
+        Ok(self.system()?.groups)
+    }
+
+    /// Every speaker in this one's system.
+    pub fn system(&self) -> Result<System> {
         let answer = self.send(&self.service_at(TOPOLOGY.0, TOPOLOGY.1)?, "GetZoneGroupState", "", &[])?;
-        parse_groups(answer.get("ZoneGroupState").map_or("", String::as_str))
+        parse_system(answer.get("ZoneGroupState").map_or("", String::as_str))
+    }
+
+    /// Whether the volume is fixed, for an amplifier behind it to change. Such a speaker says it's at 100.
+    pub fn has_fixed_volume(&self) -> Result<bool> {
+        let service = self.service_at(RENDERING.0, RENDERING.1)?;
+        let answer = self.send(&service, "GetOutputFixed", "<InstanceID>0</InstanceID>", &[])?;
+        Ok(answer.get("CurrentFixed").is_some_and(|v| v.trim() == "1"))
     }
 
     /// Every music service Sonos knows, as the document the speaker keeps.
@@ -612,12 +641,18 @@ mod tests {
 
     #[test]
     fn reads_groups_without_hidden_speakers() {
-        let groups = parse_groups(
+        let system = parse_system(
             r#"<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="A" ID="A:1">
-            <ZoneGroupMember UUID="A" ZoneName="Eten &amp; drinken"/><ZoneGroupMember UUID="B" ZoneName="Bed" Invisible="1"/>
-            <ZoneGroupMember UUID="C" ZoneName="Keuken"/></ZoneGroup></ZoneGroups></ZoneGroupState>"#,
+            <ZoneGroupMember UUID="A" ZoneName="Eten &amp; drinken" Location="http://10.0.0.1:1400/xml/x.xml">
+            <Satellite UUID="S" ZoneName="Sub" Invisible="1"/></ZoneGroupMember>
+            <ZoneGroupMember UUID="B" ZoneName="Bed" Invisible="1"/>
+            <ZoneGroupMember UUID="C" ZoneName="Keuken"/></ZoneGroup></ZoneGroups>
+            <VanishedDevices><Device UUID="D" ZoneName="Bad" Reason="powered off"/></VanishedDevices></ZoneGroupState>"#,
         )
         .unwrap();
+        assert_eq!((system.hidden, system.vanished), (vec!["S".to_owned(), "B".to_owned()], vec!["D".to_owned()]));
+        let groups = system.groups;
+        assert_eq!(groups[0].members[0].location, "http://10.0.0.1:1400/xml/x.xml");
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].coordinator, "A");
         let names: Vec<_> = groups[0].members.iter().map(|m| m.name.as_str()).collect();
@@ -672,7 +707,7 @@ mod tests {
         let xml = "<ZoneGroups><ZoneGroup Coordinator=\"A\"><ZoneGroupMember UUID=\"A\" ZoneName=\"Roam\" \
                    MoreInfo=\"BattPct:50,BattChg:CHARGING\"/><ZoneGroupMember UUID=\"B\" ZoneName=\"Keuken\" \
                    MoreInfo=\"\"/></ZoneGroup></ZoneGroups>";
-        let members = parse_groups(xml).unwrap().remove(0).members;
+        let members = parse_system(xml).unwrap().groups.remove(0).members;
         assert_eq!(members[0].battery, Some(Battery { percent: 50, charging: true }));
         assert_eq!(members[1].battery, None);
     }

@@ -13,6 +13,8 @@ use crate::{
 const DESCRIPTION_LIMIT: u64 = 256 * 1024;
 const ANSWER_LIMIT: u64 = 256 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(6);
+/// A player that's on answers well within this. One that's off takes all of it.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 pub(crate) struct Service {
@@ -66,6 +68,7 @@ fn agent() -> Agent {
         .max_redirects(0)
         .max_redirects_will_error(false)
         .timeout_global(Some(TIMEOUT))
+        .timeout_connect(Some(CONNECT_TIMEOUT))
         .user_agent(concat!("AirTandem/", env!("CARGO_PKG_VERSION"), " UPnP/1.1"))
         .build()
         .into()
@@ -113,7 +116,7 @@ pub fn parse_time(text: &str) -> Option<u64> {
 impl Renderer {
     /// Reads the description a player published at `location`.
     pub fn from_location(location: &Url) -> Result<Self> {
-        Self::from_location_within(location, TIMEOUT)
+        Self::from_location_within(location, CONNECT_TIMEOUT)
     }
 
     /// As [`Self::from_location`], giving up sooner on an address where nothing is listening.
@@ -186,6 +189,17 @@ impl Renderer {
     pub(crate) fn group_members(&self) -> Option<Vec<(String, bool)>> {
         let answer = self.send(self.topology.as_ref()?, "GetZoneGroupState", "", &[]).ok()?;
         xml::group_members(answer.get("ZoneGroupState")?).ok()
+    }
+
+    /// The device description of a Sonos speaker, as elements.
+    pub(crate) fn description(&self) -> Result<Vec<xml::Node>> {
+        let place = self.transport.url.join("/xml/device_description.xml");
+        let place = place.map_err(|_| Error::Invalid("a bad address".into()))?;
+        let response = self.agent.get(place.as_str()).call().map_err(|e| network(&e))?;
+        if !response.status().is_success() {
+            return Err(Error::Invalid(format!("the description gave HTTP {}", response.status().as_u16())));
+        }
+        elements(&read(response, DESCRIPTION_LIMIT)?)
     }
 
     /// A service at a fixed place on this player, for those its description lists under a sub-device.
