@@ -1,5 +1,7 @@
 //! Het venster: bronnen, zoeken, speakers met volume, en geluid van deze pc.
 
+mod settings;
+
 use std::{
     cell::{Cell, RefCell},
     cmp::Reverse,
@@ -87,7 +89,7 @@ Daarna blijft jouw keuze staan, tot je F5 drukt. Wat je afspeelt klinkt op alle 
 Speelt nu: Control+T leest titel, artiest, zender en bitrate voor. Control+5 gaat naar de lijst, waar je ze regel voor regel leest.\n\n\
 Control+1: bronnen\nControl+F: zoeken in al je bronnen\nControl+2: speakers\nControl+3: geluid van deze pc\nControl+4: wachtrij\nControl+5: speelt nu\nControl+T: voorlezen wat er speelt\n\
 Control+spatie of Control+P: afspelen of pauzeren\nControl+rechts of Control+N: volgende\nControl+links of Control+B: vorige\nControl+H: shuffle aan of uit\n\
-Control+omhoog en Control+omlaag: volume van de geselecteerde speaker\nControl+Shift+omhoog en Control+Shift+omlaag: volume van de hele groep\nControl+I: instellingen van de geselecteerde speaker\n\
+Control+omhoog en Control+omlaag: volume van de geselecteerde speaker\nControl+Shift+omhoog en Control+Shift+omlaag: volume van de hele groep\nControl+I: instellingen van de geselecteerde speaker, zoals nachtgeluid, sub en surrounds van een soundbar\n\
 Control+S: stream starten of stoppen\nF5: opnieuw zoeken naar speakers en ze weer vanzelf laten kiezen\nF1: deze uitleg\n\n\
 Geluid van deze pc: de lijst toont vanzelf de apps die geluid maken. Tijdens een stream klinkt de app alleen op de speakers. \
 Je schermlezer blijft altijd op de pc.\n\n\
@@ -106,7 +108,7 @@ After that your choice stays until you press F5. What you play is heard on all c
 Now playing: Control+T reads the title, artist, station and bitrate. Control+5 goes to the list, where you can read them line by line.\n\n\
 Control+1: sources\nControl+F: search all your sources\nControl+2: speakers\nControl+3: sound from this PC\nControl+4: queue\nControl+5: now playing\nControl+T: read what is playing\n\
 Control+Space or Control+P: play or pause\nControl+Right or Control+N: next\nControl+Left or Control+B: previous\nControl+H: shuffle on or off\n\
-Control+Up and Control+Down: volume of the selected speaker\nControl+Shift+Up and Control+Shift+Down: volume of the whole group\nControl+I: settings of the selected speaker\n\
+Control+Up and Control+Down: volume of the selected speaker\nControl+Shift+Up and Control+Shift+Down: volume of the whole group\nControl+I: settings of the selected speaker, such as night sound, sub and surrounds on a soundbar\n\
 Control+S: start or stop the stream\nF5: search for speakers again and let them be chosen automatically\nF1: this help\n\n\
 Sound from this PC: the list shows the apps that make sound by itself. During a stream the app is only heard on the speakers. \
 Your screen reader always stays on the PC.\n\n\
@@ -1157,125 +1159,6 @@ impl Window {
         // De speakers verdelen het volume zelf, dus wat ze daarna melden klopt.
         state.touched.clear();
         let _ = state.jobs.send(Job::Group(lead, by, start));
-    }
-
-    fn settings(&self) {
-        let Some(index) = self.selected_speaker() else {
-            self.say(t!("Selecteer eerst een speaker.", "Select a speaker first."));
-            return;
-        };
-        let (device, online) = {
-            let speaker = &self.state.borrow().speakers[index];
-            (speaker.device.clone(), speaker.online)
-        };
-        if !online {
-            self.say(&tf!("{} is niet bereikbaar.", "{} can't be reached.", device.name));
-            return;
-        }
-        if !self.begin() {
-            return;
-        }
-        background(
-            move || {
-                let found: Vec<(Setting, i32)> =
-                    Setting::ALL.into_iter().filter_map(|s| Some((s, device.setting(s).ok()?))).collect();
-                (device, found)
-            },
-            |w, (device, found)| {
-                w.done();
-                if found.is_empty() {
-                    w.say(&tf!(
-                        "De instellingen van {} zijn niet te lezen.",
-                        "The settings of {} can't be read.",
-                        device.name
-                    ));
-                } else {
-                    w.settings_dialog(&device, &found);
-                }
-            },
-        );
-    }
-
-    /// Elke wijziging gaat meteen naar de speaker, zodat je het verschil hoort.
-    fn settings_dialog(&self, device: &Renderer, found: &[(Setting, i32)]) {
-        let dialog = Dialog::builder(&self.frame, &tf!("Instellingen van {}", "Settings of {}", device.name)).build();
-        let gap = dialog.from_dip_int(6);
-        let all = BoxSizer::builder(Orientation::Vertical).build();
-        let jobs = self.state.borrow().jobs.clone();
-        let mut sliders: Vec<Slider> = Vec::new();
-        let mut loudness: Option<CheckBox> = None;
-        let mut checks: Vec<CheckBox> = Vec::new();
-        for &(setting, value) in found {
-            let label = match setting {
-                Setting::Bass => t!("Bas, van -10 tot 10", "Bass, from -10 to 10"),
-                Setting::Treble => t!("Hoge tonen, van -10 tot 10", "Treble, from -10 to 10"),
-                Setting::Loudness => "Loudness",
-                Setting::NightMode => t!("Nachtgeluid", "Night sound"),
-                Setting::SpeechEnhancement => t!("Spraakverbetering", "Speech enhancement"),
-                Setting::StatusLight => t!("Statuslampje", "Status light"),
-                Setting::ButtonLock => t!("Knoppen op de speaker blokkeren", "Lock the buttons on the speaker"),
-            };
-            let (jobs, device) = (jobs.clone(), device.clone());
-            if matches!(setting, Setting::Bass | Setting::Treble) {
-                let text = StaticText::builder(&dialog).with_label(label).build();
-                let slider = Slider::builder(&dialog)
-                    .with_min_value(-10)
-                    .with_max_value(10)
-                    .with_value(value)
-                    .with_size(dialog.from_dip(Size::new(260, -1)))
-                    .with_natural_keys(true)
-                    .build();
-                slider.set_name(label);
-                slider.on_slider(move |_| {
-                    let _ = jobs.send(Job::Setting(device.clone(), setting, slider.value().clamp(-10, 10)));
-                });
-                all.add(&text, 0, SizerFlag::Left | SizerFlag::Right | SizerFlag::Top, gap);
-                all.add(&slider, 0, SizerFlag::Expand | SizerFlag::All, gap);
-                sliders.push(slider);
-            } else {
-                let check = CheckBox::builder(&dialog).with_label(label).build();
-                check.set_value(value != 0);
-                check.on_toggled(move |_| {
-                    let _ = jobs.send(Job::Setting(device.clone(), setting, i32::from(check.is_checked())));
-                });
-                all.add(&check, 0, SizerFlag::All, gap);
-                if setting == Setting::Loudness {
-                    loudness = Some(check);
-                }
-                checks.push(check);
-            }
-        }
-        let reset = Button::builder(&dialog).with_label(t!("&EQ herstellen", "&Reset EQ")).build();
-        let target = device.clone();
-        let reset_sliders = sliders.clone();
-        reset.on_click(move |_| {
-            for slider in &reset_sliders {
-                slider.set_value(0);
-            }
-            for setting in [Setting::Bass, Setting::Treble] {
-                let _ = jobs.send(Job::Setting(target.clone(), setting, 0));
-            }
-            if let Some(check) = &loudness {
-                check.set_value(true);
-                let _ = jobs.send(Job::Setting(target.clone(), Setting::Loudness, 1));
-            }
-            with_window(|w| w.say(t!("EQ hersteld.", "EQ reset.")));
-        });
-        let close = Button::builder(&dialog).with_id(ID_CANCEL).with_label(t!("Sluiten", "Close")).build();
-        dialog.set_escape_id(ID_CANCEL);
-        let buttons = BoxSizer::builder(Orientation::Horizontal).build();
-        buttons.add(&reset, 0, SizerFlag::Right, gap);
-        buttons.add(&close, 0, SizerFlag::empty(), 0);
-        all.add_sizer(&buttons, 0, SizerFlag::AlignRight | SizerFlag::All, gap * 2);
-        dialog.set_sizer_and_fit(all, true);
-        dialog.centre();
-        if let Some(first) = sliders.first() {
-            first.set_focus();
-        } else if let Some(first) = checks.first() {
-            first.set_focus();
-        }
-        dialog.show_modal();
-        dialog.destroy();
     }
 
     /// De speakers en welke gekozen zijn, of een melding dat er nog geen gekozen is. Een gekozen

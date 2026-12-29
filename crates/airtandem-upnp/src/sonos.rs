@@ -2,6 +2,8 @@
 //!
 //! Added for SonoRust; not part of AirTandem.
 
+mod settings;
+
 use std::collections::HashMap;
 
 use quick_xml::{Reader, events::Event};
@@ -11,9 +13,14 @@ use crate::{
     xml::{elements, escape},
 };
 
+pub use settings::{Input, Setting};
+
 const CONTENT: (&str, &str) =
     ("urn:schemas-upnp-org:service:ContentDirectory:1", "/MediaServer/ContentDirectory/Control");
 const TOPOLOGY: (&str, &str) = ("urn:schemas-upnp-org:service:ZoneGroupTopology:1", "/ZoneGroupTopology/Control");
+const DEVICE: (&str, &str) = ("urn:schemas-upnp-org:service:DeviceProperties:1", "/DeviceProperties/Control");
+const RENDERING: (&str, &str) =
+    ("urn:schemas-upnp-org:service:RenderingControl:1", "/MediaRenderer/RenderingControl/Control");
 const PAGE: usize = 100;
 
 /// The places browsing starts from, by object id.
@@ -540,86 +547,6 @@ fn with_shuffle(mode: &str, on: bool) -> &'static str {
         ("REPEAT_ALL" | "SHUFFLE", false) => "REPEAT_ALL",
         (_, true) => "SHUFFLE_NOREPEAT",
         (_, false) => "NORMAL",
-    }
-}
-
-/// Settings of one speaker. On and off are 1 and 0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Setting {
-    /// From -10 to 10.
-    Bass,
-    /// From -10 to 10.
-    Treble,
-    Loudness,
-    /// Soundbars only.
-    NightMode,
-    /// Soundbars only.
-    SpeechEnhancement,
-    StatusLight,
-    ButtonLock,
-}
-
-impl Setting {
-    pub const ALL: [Self; 7] = [
-        Self::Bass,
-        Self::Treble,
-        Self::Loudness,
-        Self::NightMode,
-        Self::SpeechEnhancement,
-        Self::StatusLight,
-        Self::ButtonLock,
-    ];
-}
-
-const DEVICE: (&str, &str) = ("urn:schemas-upnp-org:service:DeviceProperties:1", "/DeviceProperties/Control");
-const RENDERING: (&str, &str) =
-    ("urn:schemas-upnp-org:service:RenderingControl:1", "/MediaRenderer/RenderingControl/Control");
-
-impl Renderer {
-    /// A setting as it is now, or an error if this speaker doesn't have it.
-    pub fn setting(&self, setting: Setting) -> Result<i32> {
-        let zero = "<InstanceID>0</InstanceID>";
-        let (place, action, instance, args, field) = match setting {
-            Setting::Bass => (RENDERING, "GetBass", zero, vec![], "CurrentBass"),
-            Setting::Treble => (RENDERING, "GetTreble", zero, vec![], "CurrentTreble"),
-            Setting::Loudness => (RENDERING, "GetLoudness", zero, vec![("Channel", "Master")], "CurrentLoudness"),
-            Setting::NightMode => (RENDERING, "GetEQ", zero, vec![("EQType", "NightMode")], "CurrentValue"),
-            Setting::SpeechEnhancement => (RENDERING, "GetEQ", zero, vec![("EQType", "DialogLevel")], "CurrentValue"),
-            Setting::StatusLight => (DEVICE, "GetLEDState", "", vec![], "CurrentLEDState"),
-            Setting::ButtonLock => (DEVICE, "GetButtonLockState", "", vec![], "CurrentButtonLockState"),
-        };
-        let args: Vec<(&str, String)> = args.into_iter().map(|(name, value)| (name, value.to_owned())).collect();
-        let answer = self.send(&self.service_at(place.0, place.1)?, action, instance, &args)?;
-        match answer.get(field).map(|v| v.trim()) {
-            Some("On") => Ok(1),
-            Some("Off") => Ok(0),
-            Some(value) => value.parse().map_err(|_| Error::Invalid("an odd setting".into())),
-            None => Err(Error::Invalid("it didn't give the setting".into())),
-        }
-    }
-
-    pub fn change_setting(&self, setting: Setting, value: i32) -> Result<()> {
-        let zero = "<InstanceID>0</InstanceID>";
-        let state = if value == 0 { "Off" } else { "On" };
-        let number = value.to_string();
-        let (place, action, instance, args) = match setting {
-            Setting::Bass => (RENDERING, "SetBass", zero, vec![("DesiredBass", number)]),
-            Setting::Treble => (RENDERING, "SetTreble", zero, vec![("DesiredTreble", number)]),
-            Setting::Loudness => {
-                (RENDERING, "SetLoudness", zero, vec![("Channel", "Master".to_owned()), ("DesiredLoudness", number)])
-            }
-            Setting::NightMode => {
-                (RENDERING, "SetEQ", zero, vec![("EQType", "NightMode".to_owned()), ("DesiredValue", number)])
-            }
-            Setting::SpeechEnhancement => {
-                (RENDERING, "SetEQ", zero, vec![("EQType", "DialogLevel".to_owned()), ("DesiredValue", number)])
-            }
-            Setting::StatusLight => (DEVICE, "SetLEDState", "", vec![("DesiredLEDState", state.to_owned())]),
-            Setting::ButtonLock => {
-                (DEVICE, "SetButtonLockState", "", vec![("DesiredButtonLockState", state.to_owned())])
-            }
-        };
-        self.send(&self.service_at(place.0, place.1)?, action, instance, &args).map(drop)
     }
 }
 
