@@ -2,7 +2,7 @@
 //!
 //! Sonos meldt de bitrate niet. Die komt daarom van de zender zelf, of uit het begin van het geluid.
 
-use airtandem_upnp::sonos::Playing;
+use airtandem_upnp::sonos::{Playing, inputs::TvSound};
 
 use crate::{
     lang::{self, t},
@@ -66,6 +66,15 @@ impl Now {
             (now.title, now.artist) = split_content(&playing.content, &now.station);
         }
         now
+    }
+}
+
+/// Wat er van de tv binnenkomt, klaar om te tonen. Leeg als dat niet bekend is.
+pub fn tv_text(sound: TvSound) -> String {
+    match sound {
+        TvSound::NoSignal => t!("geen signaal", "no signal").into(),
+        TvSound::Silent => t!("geen geluid", "no sound").into(),
+        TvSound::Format(name) => name,
     }
 }
 

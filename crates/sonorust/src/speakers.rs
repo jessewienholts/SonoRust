@@ -10,7 +10,7 @@ use airtandem_upnp::{
 
 use crate::{
     lang::{t, tf},
-    now::Now,
+    now::{Now, tv_text},
 };
 
 #[derive(Clone)]
@@ -126,6 +126,9 @@ pub fn read(mut devices: Vec<Renderer>) -> Vec<Speaker> {
     let playing: Vec<String> = speakers.iter().filter(|s| s.playing).map(|s| s.id().to_owned()).collect();
     for speaker in &mut speakers {
         speaker.playing = playing.contains(&speaker.coordinator);
+        if let Some(now) = speaker.now.as_mut().filter(|n| airtandem_upnp::sonos::inputs::is_tv(&n.source.asked)) {
+            now.quality = speaker.device.tv_sound().map(tv_text).unwrap_or_default();
+        }
     }
     speakers.sort_by_cached_key(|s| (s.device.name.to_lowercase(), s.device.id.clone()));
     speakers
@@ -201,20 +204,30 @@ fn leader(groups: &[Group], uuid: &str) -> String {
 
 /// Wie een nieuwe groep leidt, of die eerst zijn oude groep uit moet, en wie er nog bij moet.
 fn plan(groups: &[Group], chosen: &[String]) -> Option<(String, bool, Vec<String>)> {
-    let lead = chosen.iter().find(|id| leader(groups, id) == **id).or_else(|| chosen.first())?.clone();
+    let lead = chosen.iter().find(|id| leader(groups, id) == **id).or_else(|| chosen.first())?;
+    Some(plan_around(groups, lead, chosen))
+}
+
+/// Als [`plan`], met een vaste leider.
+fn plan_around(groups: &[Group], lead: &str, chosen: &[String]) -> (String, bool, Vec<String>) {
     let mates: Vec<String> = groups
         .iter()
         .find(|g| g.members.iter().any(|m| m.uuid == lead))
         .map(|g| g.members.iter().map(|m| m.uuid.clone()).collect())
         .unwrap_or_default();
     // Wie niet gekozen is houdt zijn muziek: dan stapt de leider uit de groep, niet de rest.
-    let leaves = leader(groups, &lead) != lead || mates.iter().any(|m| !chosen.contains(m));
+    let leaves = leader(groups, lead) != lead || mates.iter().any(|m| !chosen.contains(m));
     let joins = chosen.iter().filter(|id| **id != lead && (leaves || !mates.contains(id))).cloned().collect();
-    Some((lead, leaves, joins))
+    (lead.to_owned(), leaves, joins)
 }
 
 /// Zet precies de gekozen speakers samen in een groep, en geeft de leider terug.
 pub fn gather(speakers: &[Speaker], chosen: &[String]) -> Result<Renderer, String> {
+    gather_around(speakers, None, chosen)
+}
+
+/// Als [`gather`]. Met een `lead` leidt die speaker de groep.
+pub fn gather_around(speakers: &[Speaker], lead: Option<&str>, chosen: &[String]) -> Result<Renderer, String> {
     let device = |id: &str| {
         speakers
             .iter()
@@ -224,8 +237,10 @@ pub fn gather(speakers: &[Speaker], chosen: &[String]) -> Result<Renderer, Strin
     };
     let first = chosen.first().ok_or(t!("er is geen speaker gekozen", "no speaker is chosen"))?;
     let groups = device(first)?.groups().map_err(|e| explain(&e))?;
-    let (lead, leaves, joins) =
-        plan(&groups, chosen).ok_or(t!("er is geen speaker gekozen", "no speaker is chosen"))?;
+    let (lead, leaves, joins) = match lead {
+        Some(lead) => plan_around(&groups, lead, chosen),
+        None => plan(&groups, chosen).ok_or(t!("er is geen speaker gekozen", "no speaker is chosen"))?,
+    };
     let lead = device(&lead)?.clone();
     if leaves {
         lead.leave_group().map_err(|e| explain(&e))?;
@@ -257,6 +272,14 @@ mod tests {
     fn a_system_knows_speakers_it_lost() {
         let system = System { groups: vec![group(&["A", "B"])], hidden: ids(&["C"]), vanished: ids(&["D"]) };
         assert_eq!(["A", "B", "C", "D", "E"].map(|id| knows(&system, id)), [true, true, true, true, false]);
+    }
+
+    #[test]
+    fn a_soundbar_leads_when_it_plays_the_tv() {
+        let groups = [group(&["A", "TV"]), group(&["B"])];
+        assert_eq!(plan_around(&groups, "TV", &ids(&["B", "TV"])), ("TV".into(), true, ids(&["B"])));
+        assert_eq!(plan_around(&groups, "TV", &ids(&["TV", "A"])), ("TV".into(), true, ids(&["A"])));
+        assert_eq!(plan_around(&[group(&["TV", "A"])], "TV", &ids(&["A", "TV"])), ("TV".into(), false, vec![]));
     }
 
     #[test]

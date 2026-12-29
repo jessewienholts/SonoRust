@@ -52,6 +52,8 @@ fn parse_battery(info: &str) -> Option<Battery> {
 /// What an error says when a favourite isn't what it was when it was listed.
 pub const FAVOURITE_CHANGED: &str = "the favourites have changed";
 
+pub mod inputs;
+
 /// Speakers that play the same thing in step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
