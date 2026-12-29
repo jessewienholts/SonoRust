@@ -11,7 +11,8 @@ use crate::{
 };
 
 const DESCRIPTION_LIMIT: u64 = 256 * 1024;
-const ANSWER_LIMIT: u64 = 256 * 1024;
+/// A page of a queue or library can be large, as every track carries its own description.
+const ANSWER_LIMIT: u64 = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(6);
 
 #[derive(Clone)]

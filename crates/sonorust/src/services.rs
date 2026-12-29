@@ -125,7 +125,10 @@ fn keep_token(id: u32, token: Option<(String, String)>) {
     let saved = serde_json::to_string(&*all).ok().and_then(|text| protect::seal(&text)).and_then(|data| {
         let file = token_file()?;
         fs::create_dir_all(file.parent()?).ok()?;
-        fs::write(file, data).ok()
+        // Eerst ernaast schrijven, zodat het bestand nooit half is.
+        let fresh = file.with_extension("nieuw");
+        fs::write(&fresh, data).ok()?;
+        fs::rename(fresh, file).ok()
     });
     if saved.is_none() {
         tracing::warn!("couldn't save the sign-in, so it lasts until the app closes");
@@ -419,7 +422,7 @@ impl Catalog {
     pub fn load(device: &Renderer) -> Result<Self, String> {
         let services = parse_services(&device.service_list().map_err(|e| explain(&e))?);
         let (household, serial) = device.household().map_err(|e| explain(&e))?;
-        let used = parse_used(&device.browse(FAVOURITES, 0).map(|r| r.0).unwrap_or_default());
+        let used = parse_used(&device.browse_all(FAVOURITES).unwrap_or_default());
         Ok(Self { services, used, household, serial })
     }
 
