@@ -48,6 +48,12 @@ const ID_PLAY_FOLDER: i32 = 10_014;
 const ID_GROUP_LOUDER: i32 = 10_015;
 const ID_GROUP_SOFTER: i32 = 10_016;
 const ID_SETTINGS: i32 = 10_017;
+const ID_GROUP: i32 = 10_101;
+const ID_LEAVE: i32 = 10_102;
+const ID_GROUP_ALL: i32 = 10_103;
+const ID_UNGROUP_ALL: i32 = 10_104;
+const ID_MOVE_MUSIC: i32 = 10_105;
+const ID_ONLY: i32 = 10_106;
 const ID_LOG_OUT: i32 = 10_018;
 const ID_QUEUE: i32 = 10_019;
 const ID_ENQUEUE: i32 = 10_020;
@@ -63,6 +69,8 @@ const ID_PIN: i32 = 10_029;
 const ID_OPEN_SOURCE: i32 = 10_030;
 
 const TICK_MS: i32 = 2_500;
+mod groups;
+
 /// Zo lang blijft een app in de lijst nadat hij stil werd.
 const KEEP_APP: Duration = Duration::from_secs(30);
 /// Zo lang na een eigen wijziging telt het volume dat de speaker meldt niet.
@@ -82,8 +90,11 @@ Sonos-favorieten: Control+D zet wat je geselecteerd hebt bij je favorieten, Cont
 Delete haalt in de map Sonos-favorieten een favoriet weg. Elke Sonos-app ziet dezelfde favorieten.\n\n\
 Radiostreams: Control+O opent een PLS- of M3U-bestand, Control+L een internetadres. Ze komen in de map Mijn radiostreams. Delete haalt een stream daar weg.\n\n\
 Wachtrij: Control+4 toont wat er klaarstaat op de gekozen speakers. Enter start een nummer, Delete haalt het weg.\n\n\
-Speakers: wat speelt wordt vanzelf gekozen, en speelt er niets, dan alle speakers. Spatie kiest een speaker of laat hem los. \
+Speakers: wat speelt wordt vanzelf gekozen, en speelt er niets, dan alle speakers. Spatie kiest een speaker of laat hem los, Enter kiest alleen die speaker en zijn groep. \
 Daarna blijft jouw keuze staan, tot je F5 drukt. Wat je afspeelt klinkt op alle gekozen speakers.\n\n\
+Groepen: Control+G toont alle speakers met een selectievakje, met aangevinkt wat bij de geselecteerde speaker hoort. \
+Je kunt daar ook een groep bewaren en weer kiezen. Control+Shift+G haalt de geselecteerde speaker uit zijn groep. \
+Control+Shift+R verplaatst de muziek naar een andere kamer. De muziek speelt bij dit alles door.\n\n\
 Speelt nu: Control+T leest titel, artiest, zender en bitrate voor. Control+5 gaat naar de lijst, waar je ze regel voor regel leest.\n\n\
 Control+1: bronnen\nControl+F: zoeken in al je bronnen\nControl+2: speakers\nControl+3: geluid van deze pc\nControl+4: wachtrij\nControl+5: speelt nu\nControl+T: voorlezen wat er speelt\n\
 Control+spatie of Control+P: afspelen of pauzeren\nControl+rechts of Control+N: volgende\nControl+links of Control+B: vorige\nControl+H: shuffle aan of uit\n\
@@ -101,8 +112,11 @@ Sonos favorites: Control+D adds what you have selected to your favorites, Contro
 In the Sonos favorites folder, Delete removes a favorite. Every Sonos app sees the same favorites.\n\n\
 Radio streams: Control+O opens a PLS or M3U file, Control+L an internet address. They go in the My radio streams folder. Delete removes a stream there.\n\n\
 Queue: Control+4 shows what is lined up on the chosen speakers. Enter starts a track, Delete removes it.\n\n\
-Speakers: what is playing is chosen automatically, and if nothing is playing, all speakers are. Space chooses a speaker or releases it. \
+Speakers: what is playing is chosen automatically, and if nothing is playing, all speakers are. Space chooses a speaker or releases it, Enter chooses only that speaker and its group. \
 After that your choice stays until you press F5. What you play is heard on all chosen speakers.\n\n\
+Groups: Control+G shows every speaker with a check box. Those grouped with the selected speaker are checked. \
+You can save a group there and choose it again later. Control+Shift+G takes the selected speaker out of its group. \
+Control+Shift+R moves the music to another room. The music keeps playing through all of this.\n\n\
 Now playing: Control+T reads the title, artist, station and bitrate. Control+5 goes to the list, where you can read them line by line.\n\n\
 Control+1: sources\nControl+F: search all your sources\nControl+2: speakers\nControl+3: sound from this PC\nControl+4: queue\nControl+5: now playing\nControl+T: read what is playing\n\
 Control+Space or Control+P: play or pause\nControl+Right or Control+N: next\nControl+Left or Control+B: previous\nControl+H: shuffle on or off\n\
@@ -502,6 +516,17 @@ fn menu_bar() -> MenuBar {
     item(&play, ID_EXIT, t!("Afsluiten", "Exit"), "Alt+F4");
     let speakers = Menu::builder().build();
     speakers.append(ID_CHOOSE, t!("Speaker kiezen of loslaten", "Choose or release speaker"), "", ItemKind::Normal);
+    speakers.append(ID_ONLY, t!("Alleen deze speaker kiezen", "Choose only this speaker"), "", ItemKind::Normal);
+    item(&speakers, ID_GROUP, t!("Groep maken of wijzigen...", "Make or change group..."), "Ctrl+G");
+    item(&speakers, ID_LEAVE, t!("Uit de groep halen", "Take out of group"), "Ctrl+Shift+G");
+    speakers.append(ID_GROUP_ALL, t!("Alle speakers samen", "Group all speakers"), "", ItemKind::Normal);
+    speakers.append(ID_UNGROUP_ALL, t!("Alle speakers los", "Ungroup all speakers"), "", ItemKind::Normal);
+    item(
+        &speakers,
+        ID_MOVE_MUSIC,
+        t!("Muziek naar een andere kamer...", "Move music to another room..."),
+        "Ctrl+Shift+R",
+    );
     item(&speakers, ID_LOUDER, t!("Harder", "Louder"), "Ctrl+Up");
     item(&speakers, ID_SOFTER, t!("Zachter", "Softer"), "Ctrl+Down");
     item(&speakers, ID_GROUP_LOUDER, t!("Hele groep harder", "Whole group louder"), "Ctrl+Shift+Up");
@@ -671,7 +696,8 @@ impl Window {
         self.speakers.on_selection_changed(|_| with_window(|w| w.show_volume()));
         self.speakers.bind_internal(EventType::CHAR_HOOK, |event| {
             on_key(event, |code| match code {
-                WXK_SPACE | WXK_RETURN | WXK_NUMPAD_ENTER => Some(Window::toggle_speaker),
+                WXK_SPACE => Some(Window::toggle_speaker),
+                WXK_RETURN | WXK_NUMPAD_ENTER => Some(Window::choose_only),
                 _ => None,
             });
         });
@@ -717,6 +743,12 @@ impl Window {
             ID_GROUP_LOUDER => self.nudge_group(2),
             ID_GROUP_SOFTER => self.nudge_group(-2),
             ID_SETTINGS => self.settings(),
+            ID_GROUP => self.edit_group(),
+            ID_LEAVE => self.leave_group(),
+            ID_GROUP_ALL => self.group_all(),
+            ID_UNGROUP_ALL => self.ungroup_all(),
+            ID_MOVE_MUSIC => self.move_music(),
+            ID_ONLY => self.choose_only(),
             ID_LOG_OUT => self.log_out(),
             ID_QUEUE => self.open_queue(),
             ID_ENQUEUE => self.enqueue_selected(),

@@ -38,12 +38,21 @@ impl Stream {
     }
 }
 
+/// Speakers om in een keer samen te zetten.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedGroup {
+    pub name: String,
+    /// De unieke namen van de speakers, want de naam van een kamer kan veranderen.
+    pub speakers: Vec<String>,
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Own {
     uses: BTreeMap<String, u64>,
     streams: Vec<Stream>,
     /// Wat de gebruiker in de bronnenlijst heeft vastgezet (`true`) of eruit heeft gehaald (`false`).
     pins: BTreeMap<String, bool>,
+    groups: Vec<SavedGroup>,
 }
 
 fn file() -> Option<PathBuf> {
@@ -70,12 +79,20 @@ fn parse(text: &str) -> Option<Own> {
     // Bestanden van oudere versies hebben dit nog niet.
     let pins = saved["vast"].as_object().into_iter().flatten();
     let pins = pins.filter_map(|(k, v)| Some((k.clone(), v.as_bool()?))).collect();
-    Some(Own { uses, streams, pins })
+    let groups = saved["groepen"].as_array().into_iter().flatten();
+    let groups = groups
+        .filter_map(|g| {
+            let speakers = g["speakers"].as_array()?.iter().filter_map(|s| Some(s.as_str()?.to_owned())).collect();
+            Some(SavedGroup { name: g["naam"].as_str()?.into(), speakers })
+        })
+        .collect();
+    Some(Own { uses, streams, pins, groups })
 }
 
 fn write(own: &Own) -> String {
     let streams: Vec<Value> = own.streams.iter().map(|s| json!({"naam": s.title, "adres": s.url})).collect();
-    json!({"gebruik": own.uses, "streams": streams, "vast": own.pins}).to_string()
+    let groups: Vec<Value> = own.groups.iter().map(|g| json!({"naam": g.name, "speakers": g.speakers})).collect();
+    json!({"gebruik": own.uses, "streams": streams, "vast": own.pins, "groepen": groups}).to_string()
 }
 
 fn save(own: &Own) {
@@ -112,6 +129,25 @@ pub fn set_pin(key: &str, pin: Option<bool>) {
         Some(pin) => own.pins.insert(key.to_owned(), pin),
         None => own.pins.remove(key),
     };
+    save(&own);
+}
+
+pub fn groups() -> Vec<SavedGroup> {
+    own().groups.clone()
+}
+
+/// Bewaart een groep, in plaats van een met dezelfde naam.
+pub fn save_group(group: SavedGroup) {
+    let mut own = own();
+    own.groups.retain(|g| g.name.to_lowercase() != group.name.to_lowercase());
+    own.groups.push(group);
+    own.groups.sort_by_key(|g| g.name.to_lowercase());
+    save(&own);
+}
+
+pub fn remove_group(name: &str) {
+    let mut own = own();
+    own.groups.retain(|g| g.name != name);
     save(&own);
 }
 
@@ -268,10 +304,11 @@ mod tests {
             uses: BTreeMap::from([("dienst:9".into(), 3)]),
             streams: vec![Stream { title: "É".into(), url: "http://a".into() }],
             pins: BTreeMap::from([("dienst:9".into(), true), ("dienst:2".into(), false)]),
+            groups: vec![SavedGroup { name: "Beneden".into(), speakers: vec!["A".into(), "B".into()] }],
         };
         assert_eq!(parse(&write(&own)), Some(own));
         let older = parse(r#"{"gebruik":{"FV:2":4},"streams":[]}"#).unwrap();
-        assert_eq!((older.uses.len(), older.pins.len()), (1, 0));
+        assert_eq!((older.uses.len(), older.pins.len(), older.groups.len()), (1, 0, 0));
     }
 
     #[test]

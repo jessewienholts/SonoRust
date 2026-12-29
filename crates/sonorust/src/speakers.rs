@@ -166,13 +166,124 @@ pub fn gather(speakers: &[Speaker], chosen: &[String]) -> Result<Renderer, Strin
     if leaves {
         lead.leave_group().map_err(|e| explain(&e))?;
     }
-    for id in joins {
+    for id in joining_order(&groups, &joins) {
         let member = device(&id)?;
-        member
-            .join(lead.uuid())
-            .map_err(|e| tf!("{} kon niet meedoen: {}", "{} couldn't join: {}", member.name, explain(&e)))?;
+        bring_in(member, lead.uuid(), &groups, chosen)?;
     }
     Ok(lead)
+}
+
+/// Wie een groep leidt komt als laatste, zodat de rest van die groep al over is.
+fn joining_order(groups: &[Group], joins: &[String]) -> Vec<String> {
+    let mut order = joins.to_vec();
+    order.sort_by_key(|id| leader(groups, id) == *id);
+    order
+}
+
+/// Laat een speaker meedoen met `lead`. Leidt hij een groep met speakers die niet meegaan, dan stapt
+/// hij daar eerst uit, zodat die hun muziek houden.
+fn bring_in(member: &Renderer, lead: &str, groups: &[Group], staying: &[String]) -> Result<(), String> {
+    let led = groups.iter().find(|g| g.coordinator == member.uuid());
+    let leaves_others = led.is_some_and(|g| g.members.iter().any(|m| !staying.contains(&m.uuid)));
+    if leaves_others { member.leave_group() } else { Ok(()) }
+        .and_then(|()| member.join(lead))
+        .map_err(|e| tf!("{} kon niet meedoen: {}", "{} couldn't join: {}", member.name, explain(&e)))
+}
+
+/// Wat er moet gebeuren om van een groep een andere te maken.
+#[derive(Debug, PartialEq, Eq)]
+struct Change {
+    lead: String,
+    joins: Vec<String>,
+    /// De leider als laatste. Dan neemt een van de anderen de muziek over.
+    leaves: Vec<String>,
+}
+
+fn change(groups: &[Group], around: &str, wanted: &[String]) -> Change {
+    let lead = leader(groups, around);
+    let now: Vec<String> = groups
+        .iter()
+        .find(|g| g.coordinator == lead)
+        .map_or_else(|| vec![lead.clone()], |g| g.members.iter().map(|m| m.uuid.clone()).collect());
+    let joins: Vec<String> = wanted.iter().filter(|id| !now.contains(id)).cloned().collect();
+    let mut leaves: Vec<String> = now.into_iter().filter(|id| !wanted.contains(id)).collect();
+    leaves.sort_by_key(|id| *id == lead);
+    Change { joins: joining_order(groups, &joins), leaves, lead }
+}
+
+/// Verandert de groep waar `around` in zit, zodat precies `wanted` erin zit. De muziek van die groep
+/// speelt door. Daarom komt er eerst bij wie erbij moet, en gaat er dan pas uit wie eruit moet.
+pub fn regroup(speakers: &[Speaker], around: &str, wanted: &[String]) -> Result<(), String> {
+    if wanted.is_empty() {
+        return Err(t!("er is geen speaker gekozen", "no speaker is chosen").into());
+    }
+    apply(speakers, &groups_of(speakers, around)?, around, wanted)
+}
+
+/// Zet alle speakers die er zijn bij de groep van `around`, en geeft terug welke dat zijn.
+pub fn group_all(speakers: &[Speaker], around: &str) -> Result<Vec<String>, String> {
+    let groups = groups_of(speakers, around)?;
+    let there: Vec<String> = speakers.iter().map(|s| s.id().to_owned()).filter(|id| is_there(&groups, id)).collect();
+    apply(speakers, &groups, around, &there).map(|()| there)
+}
+
+fn groups_of(speakers: &[Speaker], id: &str) -> Result<Vec<Group>, String> {
+    let speaker = speakers.iter().find(|s| s.id() == id);
+    let speaker = speaker.ok_or(t!("een speaker is verdwenen", "a speaker has disappeared"))?;
+    speaker.device.groups().map_err(|e| explain(&e))
+}
+
+/// Of Sonos de speaker ziet. Staat hij uit, dan hoeven we niet te wachten tot hij niet antwoordt.
+fn is_there(groups: &[Group], id: &str) -> bool {
+    groups.iter().any(|g| g.members.iter().any(|m| m.uuid == id))
+}
+
+fn apply(speakers: &[Speaker], groups: &[Group], around: &str, wanted: &[String]) -> Result<(), String> {
+    let device = |id: &str| {
+        let found = speakers.iter().find(|s| s.id() == id).map(|s| &s.device);
+        let found = found.ok_or_else(|| t!("een speaker is verdwenen", "a speaker has disappeared").to_owned())?;
+        if is_there(groups, id) {
+            Ok(found)
+        } else {
+            Err(tf!("{} is niet bereikbaar", "{} can't be reached", found.name))
+        }
+    };
+    let Change { lead, joins, leaves } = change(groups, around, wanted);
+    let mut trouble = Vec::new();
+    let mut joined = 0;
+    for id in &joins {
+        match device(id).and_then(|d| bring_in(d, &lead, groups, wanted)) {
+            Ok(()) => joined += 1,
+            Err(why) => trouble.push(why),
+        }
+    }
+    // Kon niemand erbij, dan zou de muziek stoppen als iedereen eruit gaat.
+    let stays = groups.iter().any(|g| g.coordinator == lead && g.members.iter().any(|m| wanted.contains(&m.uuid)));
+    if stays || joined > 0 {
+        for id in &leaves {
+            let result = device(id).and_then(|d| {
+                d.leave_group()
+                    .map_err(|e| tf!("{} bleef in de groep: {}", "{} stayed in the group: {}", d.name, explain(&e)))
+            });
+            trouble.extend(result.err());
+        }
+    }
+    if trouble.is_empty() { Ok(()) } else { Err(trouble.join(". ")) }
+}
+
+/// Haalt alle groepen uit elkaar. Wat er speelt blijft klinken op de speaker die de groep leidde.
+pub fn ungroup_all(speakers: &[Speaker]) -> Result<(), String> {
+    // De eerste kan uit staan, en dan weet een andere het ook.
+    let groups = speakers.iter().find_map(|s| s.device.groups().ok());
+    let groups = groups.ok_or(t!("geen enkele speaker is bereikbaar", "none of the speakers can be reached"))?;
+    let mut trouble = Vec::new();
+    for speaker in speakers.iter().filter(|s| leader(&groups, s.id()) != s.id()) {
+        if let Err(error) = speaker.device.leave_group() {
+            let name = &speaker.device.name;
+            trouble.push(tf!("{name} bleef in de groep: {}", "{name} stayed in the group: {}", explain(&error)));
+        }
+    }
+    if trouble.is_empty() { Ok(()) } else { Err(trouble.join(". ")) }
 }
 
 #[cfg(test)]
@@ -199,6 +310,20 @@ mod tests {
     fn speakers_not_chosen_keep_their_music() {
         assert_eq!(plan(&[group(&["A", "B", "C"])], &ids(&["A", "B"])), Some(("A".into(), true, ids(&["B"]))));
         assert_eq!(plan(&[group(&["A", "B"])], &ids(&["B"])), Some(("B".into(), true, vec![])));
+    }
+
+    #[test]
+    fn a_change_keeps_the_music_going() {
+        let groups = [group(&["A", "B"]), group(&["C", "D"]), group(&["E"])];
+        // B eruit en E erbij: A blijft leiden.
+        let found = change(&groups, "B", &ids(&["A", "E"]));
+        assert_eq!(found, Change { lead: "A".into(), joins: ids(&["E"]), leaves: ids(&["B"]) });
+        // Alles naar een andere kamer: de leider gaat er als laatste uit.
+        let found = change(&groups, "A", &ids(&["E"]));
+        assert_eq!(found, Change { lead: "A".into(), joins: ids(&["E"]), leaves: ids(&["B", "A"]) });
+        // Van een andere groep komt de leider als laatste.
+        let found = change(&groups, "A", &ids(&["A", "B", "C", "D"]));
+        assert_eq!(found, Change { lead: "A".into(), joins: ids(&["D", "C"]), leaves: vec![] });
     }
 
     #[test]
