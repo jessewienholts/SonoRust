@@ -47,6 +47,11 @@ pub fn explain(error: &Error) -> String {
             "the queue has changed in the meantime, open it again with Control+4"
         )
         .into(),
+        Error::Invalid(why) if why.as_str() == airtandem_upnp::sonos::lists::PLAYLIST_CHANGED => t!(
+            "de afspeellijst is intussen veranderd, open hem opnieuw",
+            "the playlist has changed in the meantime, open it again"
+        )
+        .into(),
         Error::Invalid(why) if why.as_str() == FAVOURITE_CHANGED => t!(
             "je favorieten zijn intussen veranderd, open de map opnieuw",
             "your favorites have changed in the meantime, open the folder again"

@@ -47,6 +47,8 @@ fn parse_battery(info: &str) -> Option<Battery> {
     Some(Battery { percent, charging: field("BattChg") == Some("CHARGING") })
 }
 
+pub mod lists;
+
 /// What an error says when a favourite isn't what it was when it was listed.
 pub const FAVOURITE_CHANGED: &str = "the favourites have changed";
 
