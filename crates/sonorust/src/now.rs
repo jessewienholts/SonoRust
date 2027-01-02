@@ -14,6 +14,7 @@ use crate::{
 pub struct Now {
     pub title: String,
     pub artist: String,
+    pub album: String,
     /// Leeg als het geen radio is.
     pub station: String,
     pub radio: bool,
@@ -61,6 +62,7 @@ impl Now {
         if !file_name && playing.title != now.station {
             now.title = playing.title;
             now.artist = playing.artist;
+            now.album = playing.album;
         }
         if now.title.is_empty() {
             (now.title, now.artist) = split_content(&playing.content, &now.station);
@@ -241,10 +243,12 @@ mod tests {
             track_uri: "x-file-cifs://a/b.flac".into(),
             title: "Lied".into(),
             artist: "Zanger".into(),
+            album: "Plaat".into(),
             info: "bd:16,sr:44100,c:3,l:1,d:0".into(),
             ..Playing::default()
         });
         assert_eq!((now.title.as_str(), now.artist.as_str(), now.station.as_str()), ("Lied", "Zanger", ""));
+        assert_eq!(now.album, "Plaat");
         assert_eq!(now.quality, "16 bit, 44,1 kHz");
         assert_eq!(quality("bd:0,sr:0,c:0,l:0,d:0"), "");
     }
